@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Announcements Test Bench</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --panel:#fff; --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --soft:#f3f4f6; --brand:#c2410c;
+    --good:#16a34a; --bad:#dc2626;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){ --bg:#0f1115; --panel:#181b21; --ink:#e5e7eb; --muted:#9ca3af; --line:#2a2f38; --soft:#20242c; }
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+  header{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+  header b{font-size:16px}
+  header a{color:inherit}
+  main{max-width:1200px;margin:0 auto;padding:16px;display:grid;gap:16px}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  h2{font-size:14px;margin:0 0 10px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+  label{font-size:12px;color:var(--muted);display:block;margin-top:8px}
+  input,select,textarea,button{font:inherit;color:inherit}
+  input[type=text],input[type=url],input[type=number],select,textarea{width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-sizing:border-box;margin-top:2px}
+  textarea{min-height:70px}
+  button{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:7px 14px;cursor:pointer;margin-top:8px;margin-right:6px}
+  button.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+  .row{display:flex;flex-wrap:wrap;gap:16px}
+  .row > div{flex:1;min-width:220px}
+  .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12px;background:var(--panel)}
+  .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+  pre{margin:8px 0 0;background:var(--soft);border-radius:8px;padding:10px;overflow:auto;max-height:220px;font-size:12px}
+  .muted{color:var(--muted);font-size:12px}
+  .ok{color:var(--good);font-weight:600} .bad{color:var(--bad);font-weight:600}
+  .gif-grid{display:flex;flex-wrap:wrap;gap:6px;max-height:200px;overflow-y:auto;margin-top:8px}
+  .gif-grid img{height:76px;border-radius:6px;cursor:pointer;border:2px solid transparent}
+  .gif-grid img:hover{border-color:var(--brand)}
+  .card{border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:12px;background:var(--soft)}
+  .card img,.card video{max-width:100%;max-height:200px;display:block;border-radius:6px;margin:6px 0}
+  .comment{border-top:1px dashed var(--line);padding:6px 0;font-size:13px}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--panel);border:1px solid var(--line);cursor:pointer;margin-right:4px}
+  .progress{height:8px;background:var(--soft);border-radius:4px;overflow:hidden;margin-top:6px;border:1px solid var(--line)}
+  .progress > div{height:100%;background:var(--brand);width:0%}
+</style>
+</head>
+<body>
+
+<header>
+  <b>📣 Announcements Test Bench</b>
+  <span class="muted">served directly by this Laravel app (no calendar-dev gateway)</span>
+  <span class="row" style="gap:6px;align-items:center;flex:none" id="whoBox" hidden>
+    <label for="who" style="margin:0">you are</label><select id="who" style="width:auto"></select>
+  </span>
+  <span id="status" class="chip"><span class="dot" style="background:var(--muted)"></span>checking…</span>
+</header>
+
+<main>
+  <section id="connSection">
+    <h2>0 · Connection</h2>
+    <p class="muted" id="connInfo"></p>
+    <div class="row" id="manualAuthRow" hidden>
+      <div><label>API base (same-origin only — no CORS handling here)</label><input type="text" id="apiBase"></div>
+      <div><label>Bearer token</label><input type="text" id="token" value="1|local-dev"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>1 · Image upload</h2>
+    <input type="file" id="imageFile" accept="image/jpeg,image/png,image/webp,image/gif">
+    <button onclick="uploadImage()">Upload</button>
+    <pre id="imageResult">—</pre>
+  </section>
+
+  <section>
+    <h2>2 · GIF picker (trending / search)</h2>
+    <div class="row">
+      <div><input type="text" id="gifQuery" placeholder="search term..."></div>
+      <div style="flex:none"><button onclick="gifSearch()">Search</button><button onclick="gifTrending()">Trending</button></div>
+    </div>
+    <div class="gif-grid" id="gifGrid"></div>
+    <pre id="gifResult">—</pre>
+  </section>
+
+  <section>
+    <h2>3 · Video chunked upload</h2>
+    <input type="file" id="videoFile" accept="video/mp4,video/quicktime,video/webm">
+    <div class="row">
+      <div><label>chunk size (KB)</label><input type="number" id="chunkSize" value="2048"></div>
+    </div>
+    <button class="primary" onclick="startVideoUpload()">Upload</button>
+    <button onclick="cancelVideoUpload()">Cancel upload</button>
+    <div class="progress"><div id="videoProgressBar"></div></div>
+    <pre id="videoResult">—</pre>
+  </section>
+
+  <section>
+    <h2>4 · Color / gradient</h2>
+    <div class="row">
+      <div><label>color_start</label><input type="color" id="colorStart" value="#ff6b6b"></div>
+      <div><label><input type="checkbox" id="colorEndEnabled" style="width:auto"> add color_end (gradient)</label><input type="color" id="colorEnd" value="#4ecdc4"></div>
+    </div>
+    <div id="colorPreview" style="height:36px;border-radius:8px;margin-top:8px;border:4px solid #ff6b6b"></div>
+  </section>
+
+  <section>
+    <h2>5 · Create / update announcement</h2>
+    <p class="muted">media_path / media_type (and width/height/duration for video) fill in automatically from sections 1-3 when you pick a result.</p>
+    <div class="row">
+      <div>
+        <label>title</label><input type="text" id="annTitle" value="Test announcement">
+        <label>type</label><input type="text" id="annType" value="general">
+        <label>media_path</label><input type="text" id="annMediaPath">
+        <label>media_type</label><input type="text" id="annMediaType" placeholder="image | gif | video">
+        <label>media_width / media_height / media_duration_seconds</label>
+        <div class="row" style="gap:6px">
+          <input type="number" id="annMediaWidth" style="width:auto" placeholder="width">
+          <input type="number" id="annMediaHeight" style="width:auto" placeholder="height">
+          <input type="number" id="annMediaDuration" style="width:auto" placeholder="duration (s)">
+        </div>
+      </div>
+      <div>
+        <label>body</label><textarea id="annBody">Body text 🎉</textarea>
+        <label><input type="checkbox" id="annActive" checked style="width:auto"> is_active</label>
+        <label><input type="checkbox" id="annPinned" style="width:auto"> is_pinned</label>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label><b>Post settings</b> (unchanged boxes are still sent; on update they overwrite)</label>
+        <label><input type="checkbox" id="setComments" checked style="width:auto"> comments_enabled</label>
+        <label><input type="checkbox" id="setLikes" checked style="width:auto"> likes_enabled</label>
+        <label><input type="checkbox" id="setMentions" checked style="width:auto"> mentions_enabled</label>
+        <label><input type="checkbox" id="setShowLikes" checked style="width:auto"> show_likes_count</label>
+        <label><input type="checkbox" id="setNotifyWeb" checked style="width:auto"> notify_channels: web</label>
+        <label><input type="checkbox" id="setNotifyMobile" style="width:auto"> notify_channels: mobile</label>
+      </div>
+      <div>
+        <label><input type="checkbox" id="pollEnabled" style="width:auto"> <b>attach a poll</b></label>
+        <label>question</label><input type="text" id="pollQuestion" value="Which day works best?">
+        <label>options (one per line)</label><textarea id="pollOptions">Sunday
+Monday
+Tuesday</textarea>
+        <label><input type="checkbox" id="pollMultiple" style="width:auto"> allow_multiple</label>
+        <div class="row" style="gap:6px">
+          <input type="number" id="pollMin" placeholder="min_choices" style="width:auto">
+          <input type="number" id="pollMax" placeholder="max_choices" style="width:auto">
+        </div>
+        <label>results_visibility</label>
+        <select id="pollVisibility"><option>after_vote</option><option>always</option><option>after_close</option><option>hidden</option></select>
+        <label><input type="checkbox" id="pollShowVoters" style="width:auto"> show_voters</label>
+        <label><input type="checkbox" id="pollChange" checked style="width:auto"> allow_vote_change</label>
+        <label><input type="checkbox" id="pollRetract" checked style="width:auto"> allow_vote_retract</label>
+        <label>closes_at (optional)</label><input type="datetime-local" id="pollClosesAt">
+      </div>
+    </div>
+    <button class="primary" onclick="createAnnouncement()">Create</button>
+    <span style="display:inline-flex;gap:6px;align-items:center">
+      <input type="text" id="updateId" placeholder="id" style="width:80px;display:inline-block">
+      <button onclick="updateAnnouncement()">Update</button>
+    </span>
+    <pre id="annResult">—</pre>
+  </section>
+
+  <section>
+    <h2>6 · Visible list preview (likes &amp; comments)</h2>
+    <button class="primary" onclick="loadVisible()">Reload visible announcements</button>
+    <div id="visibleList" style="margin-top:10px"></div>
+  </section>
+
+  <section>
+    <h2>7 · Admin reports</h2>
+    <div class="row">
+      <div><label>announcement id (for per-post reports)</label><input type="number" id="repId"></div>
+      <div><label>from / to (optional)</label>
+        <div class="row" style="gap:6px"><input type="date" id="repFrom" style="width:auto"><input type="date" id="repTo" style="width:auto"></div>
+      </div>
+      <div><label>store_id (optional)</label><input type="text" id="repStore"></div>
+    </div>
+    <button onclick="report('overview')">Overview</button>
+    <button onclick="report(':id')">Summary</button>
+    <button onclick="report(':id/viewers')">Seen by</button>
+    <button onclick="report(':id/viewers', {status: 'unseen'})">Not seen by</button>
+    <button onclick="report(':id/likers')">Liked by</button>
+    <button onclick="report(':id/comments')">Comments</button>
+    <button onclick="report(':id/poll')">Poll results</button>
+    <button onclick="report(':id/poll/voters')">Poll voters</button>
+    <button onclick="report(':id/poll/voters', {status: 'not_voted'})">Did not vote</button>
+    <button onclick="reportCsv(':id/viewers')">Seen by (CSV)</button>
+    <pre id="repResult">—</pre>
+  </section>
+</main>
+
+<script>
+const PROJECT = 'notifications';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Shared with calendar-dev\announcements.html (C:\Users\komys\Desktop\calendar\calendar-dev).
+// Opened through that gateway (http://localhost:8090/announcements) it talks
+// to /p/notifications/... same-origin with the identity switcher and fake
+// pizzasys, no CORS problem and no manual token needed. Opened directly as
+// this Laravel app's own static file (e.g. php artisan serve), it falls back
+// to same-origin direct calls with a manually-typed bearer token below.
+const usingGateway = location.port === '8090';
+const prefix = usingGateway ? `/p/${PROJECT}` : '';
+
+function headers(extra) {
+  const h = { Accept: 'application/json', ...extra };
+  const t = usingGateway ? 'Bearer 1|local-dev' : $('token').value.trim();
+  if (t) h.Authorization = t.startsWith('Bearer') ? t : 'Bearer ' + t;
+  return h;
+}
+
+// Never throws — a network error, a non-JSON response, or a hard failure
+// all come back as a normal result object so the UI always shows SOMETHING
+// instead of silently doing nothing (which is what a bare `await fetch(...).json()`
+// does on the first hiccup).
+async function call(method, path, body, isForm) {
+  const base = usingGateway ? '' : ($('apiBase')?.value || '').replace(/\/$/, '');
+  const url = base + prefix + path;
+  const t0 = performance.now();
+  let result;
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: headers(isForm ? {} : (body ? { 'Content-Type': 'application/json' } : {})),
+      body: isForm ? body : (body ? JSON.stringify(body) : undefined),
+    });
+    const text = await res.text();
+    let json = null; try { json = JSON.parse(text); } catch {}
+    result = { ok: res.ok, status: res.status, ms: Math.round(performance.now() - t0), json, text };
+  } catch (e) {
+    result = { ok: false, status: 0, ms: Math.round(performance.now() - t0), json: null, text: String(e), networkError: true };
+  }
+
+  // Mirrors the Network tab in the Console, as one expandable group per call —
+  // easier to copy/inspect than scrolling the on-page <pre>, and it logs the
+  // request body too (which the Network tab's Response tab does not show).
+  const group = `${result.ok ? '✅' : '❌'} ${method} ${url} — ${result.status} (${result.ms}ms)`;
+  console.groupCollapsed(group);
+  if (body && !isForm) console.log('request body:', body);
+  if (isForm) console.log('request body: FormData', Object.fromEntries(body.entries()));
+  console.log('response:', result.json ?? result.text);
+  if (!result.ok) console.warn('call failed', result);
+  console.groupEnd();
+
+  return result;
+}
+
+function show(el, r) {
+  if (typeof r === 'string') { el.textContent = r; return; }
+  const head = `${r.status || 'network error'} · ${r.ms}ms`;
+  el.textContent = head + '\n' + (r.json ? JSON.stringify(r.json, null, 2) : r.text.slice(0, 4000));
+}
+
+// ── 0. Connection / identity ------------------------------------------------
+async function checkStatus() {
+  const r = await call('GET', '/up');
+  $('status').innerHTML = `<span class="dot" style="background:${r.ok ? 'var(--good)' : 'var(--bad)'}"></span>${r.ok ? 'notifications up' : 'notifications unreachable'}`;
+}
+async function loadIdentities(key) {
+  const r = await (await fetch('/dev/identity', key ? { method: 'POST', body: JSON.stringify({ key }) } : {})).json();
+  $('who').innerHTML = r.identities.map(i => `<option value="${i.key}" ${i.key === r.current ? 'selected' : ''}>${esc(i.label)} · #${i.id}</option>`).join('');
+}
+function initConnection() {
+  if (usingGateway) {
+    $('connInfo').innerHTML = `Via gateway → <code>/p/${PROJECT}/...</code>. Switch identity with the selector in the header.`;
+    $('whoBox').hidden = false;
+    loadIdentities();
+    $('who').onchange = () => loadIdentities($('who').value);
+  } else {
+    $('connInfo').innerHTML = 'Set the API base and a bearer token manually below (same-origin only, this page does not handle CORS).';
+    $('manualAuthRow').hidden = false;
+    $('apiBase').value = location.origin;
+  }
+  checkStatus();
+}
+
+// ── 1. Image upload ------------------------------------------------------
+async function uploadImage() {
+  const file = $('imageFile').files[0];
+  if (!file) return alert('Pick a file first.');
+  const fd = new FormData();
+  fd.append('media', file);
+  const r = await call('POST', '/api/announcements/media/image', fd, true);
+  show($('imageResult'), r);
+  // media_path is what gets submitted on create/update; media_url (here)
+  // is only for this page's own live preview.
+  if (r.ok) { $('annMediaPath').value = r.json.media_path; $('annMediaType').value = r.json.media_type; }
+}
+
+// ── 2. GIF picker ---------------------------------------------------------
+function renderGifs(list) {
+  $('gifGrid').innerHTML = (list || []).map(g =>
+    `<img src="${esc(g.preview_url || g.url)}" data-url="${esc(g.url)}" title="click to pick">`
+  ).join('');
+  $('gifGrid').querySelectorAll('img').forEach(img => img.onclick = () => {
+    // The Giphy CDN link is already absolute — media_path accepts that
+    // as-is (it's only "a path" for our own uploads, see MediaUrl rule).
+    $('annMediaPath').value = img.dataset.url;
+    $('annMediaType').value = 'gif';
+    show($('gifResult'), 'Picked: ' + img.dataset.url);
+  });
+}
+async function gifTrending() {
+  const r = await call('GET', '/api/announcements/media/gifs/trending?limit=24');
+  if (!r.ok) return show($('gifResult'), r);
+  renderGifs(r.json.data);
+}
+async function gifSearch() {
+  const q = encodeURIComponent($('gifQuery').value || '');
+  const r = await call('GET', '/api/announcements/media/gifs/search?q=' + q);
+  if (!r.ok) return show($('gifResult'), r);
+  renderGifs(r.json.data);
+}
+
+// ── 3. Video chunked upload ------------------------------------------------
+// Client-side guess at the server's limit, purely so an obviously oversized
+// file never sends even a single chunk request. This is NOT the real
+// enforcement (that's server-side, on the declared total_size below, plus
+// the running-bytes check — a non-browser caller can't be trusted to run
+// this check at all) — it can drift from the server's real
+// ANNOUNCEMENTS_MAX_VIDEO_BYTES, it's just a fast local guard.
+const VIDEO_MAX_BYTES_GUESS = 100 * 1024 * 1024;
+let videoUploadUuid = null, videoUploadCancelled = false;
+
+// What the browser already knows about the file, read once via an offscreen
+// <video> element — sent along with a chunk so the server can store it and
+// hand it back later without the frontend ever reloading the video.
+function probeVideoMetadata(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const v = document.createElement('video');
+    v.preload = 'metadata';
+    v.onloadedmetadata = () => {
+      const meta = { width: v.videoWidth || null, height: v.videoHeight || null, duration_seconds: Math.round(v.duration) || null };
+      URL.revokeObjectURL(url);
+      resolve(meta);
+    };
+    v.onerror = () => { URL.revokeObjectURL(url); resolve({ width: null, height: null, duration_seconds: null }); };
+    v.src = url;
+  });
+}
+
+async function startVideoUpload() {
+  const file = $('videoFile').files[0];
+  if (!file) return alert('Pick a video first.');
+  if (file.size > VIDEO_MAX_BYTES_GUESS) {
+    return show($('videoResult'), `Rejected locally — ${file.size} bytes exceeds the ~${VIDEO_MAX_BYTES_GUESS} byte limit. No request was sent; the server would also reject it on init() via total_size.`);
+  }
+  const meta = await probeVideoMetadata(file);
+
+  // The backend issues the upload_uuid — this page never invents one.
+  const init = await call('POST', '/api/announcements/media/video/uploads', {
+    total_chunks: Math.ceil(file.size / (Math.max(1, parseInt($('chunkSize').value || '2048', 10)) * 1024)),
+    total_size: file.size,
+    original_filename: file.name,
+  });
+  show($('videoResult'), init);
+  if (!init.ok) return;
+
+  videoUploadUuid = init.json.upload_uuid;
+  videoUploadCancelled = false;
+  const chunkBytes = Math.max(1, parseInt($('chunkSize').value || '2048', 10)) * 1024;
+  const totalChunks = init.json.total_chunks;
+
+  for (let i = 0; i < totalChunks; i++) {
+    if (videoUploadCancelled) return show($('videoResult'), 'Cancelled.');
+
+    const fd = new FormData();
+    fd.append('chunk', file.slice(i * chunkBytes, (i + 1) * chunkBytes), 'chunk');
+    if (i === totalChunks - 1) {
+      if (meta.width) fd.append('width', meta.width);
+      if (meta.height) fd.append('height', meta.height);
+      if (meta.duration_seconds) fd.append('duration_seconds', meta.duration_seconds);
+    }
+
+    const r = await call('POST', `/api/announcements/media/video/uploads/${videoUploadUuid}/chunks/${i}`, fd, true);
+    $('videoProgressBar').style.width = Math.round(((i + 1) / totalChunks) * 100) + '%';
+    if (!r.ok) return show($('videoResult'), r);
+
+    if (r.json.status === 'complete') {
+      show($('videoResult'), r);
+      $('annMediaPath').value = r.json.media_path;
+      $('annMediaType').value = 'video';
+      $('annMediaWidth').value = r.json.width ?? '';
+      $('annMediaHeight').value = r.json.height ?? '';
+      $('annMediaDuration').value = r.json.duration_seconds ?? '';
+      return;
+    }
+  }
+}
+async function cancelVideoUpload() {
+  videoUploadCancelled = true;
+  if (!videoUploadUuid) return;
+  const r = await call('DELETE', `/api/announcements/media/video/uploads/${videoUploadUuid}`);
+  show($('videoResult'), r);
+  $('videoProgressBar').style.width = '0%';
+}
+
+// ── 4. Color / gradient preview ---------------------------------------------
+function refreshColorPreview() {
+  const start = $('colorStart').value, end = $('colorEnd').value, box = $('colorPreview');
+  if ($('colorEndEnabled').checked) { box.style.borderColor = 'transparent'; box.style.background = `linear-gradient(90deg, ${start}, ${end})`; }
+  else { box.style.background = 'transparent'; box.style.borderColor = start; }
+}
+['colorStart', 'colorEnd', 'colorEndEnabled'].forEach(id => $(id).addEventListener('input', refreshColorPreview));
+
+// ── 5. Create / update announcement ------------------------------------------
+function announcementPayload() {
+  const p = {
+    title: $('annTitle').value, body: $('annBody').value, type: $('annType').value || 'general',
+    is_active: $('annActive').checked, is_pinned: $('annPinned').checked, color_start: $('colorStart').value,
+  };
+  if ($('annMediaPath').value) p.media_path = $('annMediaPath').value;
+  if ($('annMediaType').value) p.media_type = $('annMediaType').value;
+  if ($('annMediaWidth').value) p.media_width = Number($('annMediaWidth').value);
+  if ($('annMediaHeight').value) p.media_height = Number($('annMediaHeight').value);
+  if ($('annMediaDuration').value) p.media_duration_seconds = Number($('annMediaDuration').value);
+  if ($('colorEndEnabled').checked) p.color_end = $('colorEnd').value;
+
+  p.settings = {
+    comments_enabled: $('setComments').checked,
+    likes_enabled: $('setLikes').checked,
+    mentions_enabled: $('setMentions').checked,
+    show_likes_count: $('setShowLikes').checked,
+    notify_channels: [$('setNotifyWeb').checked && 'web', $('setNotifyMobile').checked && 'mobile'].filter(Boolean),
+  };
+
+  if ($('pollEnabled').checked) {
+    p.poll = {
+      question: $('pollQuestion').value,
+      options: $('pollOptions').value.split('\n').map(s => s.trim()).filter(Boolean),
+      allow_multiple: $('pollMultiple').checked,
+      results_visibility: $('pollVisibility').value,
+      show_voters: $('pollShowVoters').checked,
+      allow_vote_change: $('pollChange').checked,
+      allow_vote_retract: $('pollRetract').checked,
+    };
+    if ($('pollMin').value) p.poll.min_choices = Number($('pollMin').value);
+    if ($('pollMax').value) p.poll.max_choices = Number($('pollMax').value);
+    if ($('pollClosesAt').value) p.poll.closes_at = new Date($('pollClosesAt').value).toISOString();
+  }
+  return p;
+}
+async function createAnnouncement() {
+  const r = await call('POST', '/api/announcements', announcementPayload());
+  show($('annResult'), r);
+  if (r.ok) $('updateId').value = r.json.id;
+}
+async function updateAnnouncement() {
+  const id = $('updateId').value;
+  if (!id) return alert('Set an id to update.');
+  const r = await call('PUT', `/api/announcements/${id}`, announcementPayload());
+  show($('annResult'), r);
+}
+
+// ── 6. Visible list + likes + comments ----------------------------------------
+function gradientStyle(a) {
+  if (a.color_start && a.color_end) return `border:4px solid;border-image:linear-gradient(90deg, ${a.color_start}, ${a.color_end}) 1;`;
+  if (a.color_start) return `border:4px solid ${a.color_start};`;
+  return '';
+}
+function mediaHtml(a) {
+  if (!a.media_url) return '';
+  return a.media_type === 'video' ? `<video src="${esc(a.media_url)}" controls></video>` : `<img src="${esc(a.media_url)}">`;
+}
+async function loadVisible() {
+  const r = await call('GET', '/api/announcements/visible');
+  const box = $('visibleList');
+  if (!r.ok) { box.innerHTML = ''; show($('visibleList'), r); return; }
+
+  box.innerHTML = (r.json || []).map(a => {
+    const s = a.settings || {};
+    return `
+    <div class="card" style="${gradientStyle(a)}" data-card="${a.id}">
+      <strong>${esc(a.title)}</strong> <span class="muted">#${a.id} ${esc(a.type || '')}</span>
+      <p>${esc(a.body)}</p>
+      ${mediaHtml(a)}
+      ${pollHtml(a)}
+      ${s.likes_enabled === false ? '<span class="muted">likes off</span>'
+        : `<span class="pill" data-like-announcement="${a.id}">❤ ${a.likes_count ?? '(count hidden)'} ${a.liked_by_me ? '(liked)' : ''}</span>`}
+      <div class="muted" style="margin-top:6px">Comments:</div>
+      <div data-comments="${a.id}"></div>
+      ${s.comments_enabled === false ? '<p class="muted">Comments are turned off for this post.</p>' : `
+      <textarea rows="2" placeholder="write a comment..." data-comment-body="${a.id}"></textarea>
+      <input type="text" placeholder="media_path / gif url (optional)" data-comment-media="${a.id}">
+      ${s.mentions_enabled === false ? '' : `
+      <input type="text" placeholder="@ mention: type a name..." data-mention-q="${a.id}">
+      <div data-mention-suggest="${a.id}"></div>
+      <div data-mention-picked="${a.id}" class="muted"></div>`}
+      <button data-comment-submit="${a.id}">Post comment</button>`}
+    </div>`;
+  }).join('') || '<p class="muted">No visible announcements.</p>';
+
+  (r.json || []).forEach(a => {
+    box.querySelector(`[data-like-announcement="${a.id}"]`)?.addEventListener('click', () => toggleAnnouncementLike(a.id));
+    box.querySelector(`[data-comment-submit="${a.id}"]`)?.addEventListener('click', () => postComment(a.id));
+    box.querySelector(`[data-mention-q="${a.id}"]`)?.addEventListener('input', e => searchMentions(a.id, e.target.value));
+    box.querySelector(`[data-vote="${a.id}"]`)?.addEventListener('click', () => votePoll(a.id));
+    box.querySelector(`[data-unvote="${a.id}"]`)?.addEventListener('click', () => unvotePoll(a.id));
+    box.querySelector(`[data-voters="${a.id}"]`)?.addEventListener('click', () => pollVoters(a.id));
+    renderPicked(a.id);
+    loadComments(a.id);
+  });
+}
+
+// ── Poll -----------------------------------------------------------------------
+function pollHtml(a) {
+  const p = a.poll;
+  if (!p) return '';
+  const type = p.allow_multiple ? 'checkbox' : 'radio';
+  const opts = p.options.map(o => `
+    <label style="display:block;margin-top:4px">
+      <input type="${type}" name="poll-${a.id}" value="${o.id}" ${p.my_option_ids.includes(o.id) ? 'checked' : ''} style="width:auto">
+      ${esc(o.label)} ${o.votes_count !== null ? `<span class="muted">— ${o.votes_count} vote(s)</span>` : ''}
+    </label>`).join('');
+  const meta = [
+    p.allow_multiple ? `multiple (${p.min_choices}–${p.max_choices ?? '∞'})` : 'single choice',
+    `results: ${p.results_visibility}`,
+    p.is_closed ? 'closed' : (p.closes_at ? `closes ${new Date(p.closes_at).toLocaleString()}` : 'open'),
+    p.total_voters !== null ? `${p.total_voters} voter(s)` : 'results hidden',
+  ].join(' · ');
+  return `
+    <div style="border:1px dashed var(--line);border-radius:8px;padding:8px;margin:8px 0">
+      <strong>📊 ${esc(p.question)}</strong><div class="muted">${meta}</div>
+      ${opts}
+      ${p.is_closed ? '' : `<button data-vote="${a.id}">${p.my_option_ids.length ? 'Change vote' : 'Vote'}</button>`}
+      ${p.my_option_ids.length && p.allow_vote_retract && !p.is_closed ? `<button data-unvote="${a.id}">Remove my vote</button>` : ''}
+      ${p.show_voters && p.can_see_results ? `<button data-voters="${a.id}">Who voted</button>` : ''}
+      <pre data-poll-result="${a.id}" hidden></pre>
+    </div>`;
+}
+function pollOutput(id, r) {
+  const el = document.querySelector(`[data-poll-result="${id}"]`);
+  if (el) { el.hidden = false; show(el, r); }
+}
+async function votePoll(id) {
+  const ids = [...document.querySelectorAll(`input[name="poll-${id}"]:checked`)].map(i => Number(i.value));
+  const r = await call('PUT', `/api/announcements/${id}/poll/vote`, { option_ids: ids });
+  if (!r.ok) return pollOutput(id, r);
+  loadVisible();
+}
+async function unvotePoll(id) {
+  const r = await call('DELETE', `/api/announcements/${id}/poll/vote`);
+  if (!r.ok) return pollOutput(id, r);
+  loadVisible();
+}
+async function pollVoters(id) {
+  pollOutput(id, await call('GET', `/api/announcements/${id}/poll/voters`));
+}
+
+// ── @ mentions -----------------------------------------------------------------
+const mentionPicks = {}; // announcementId -> Map(userId -> name)
+function picks(id) { return (mentionPicks[id] ||= new Map()); }
+function renderPicked(id) {
+  const el = document.querySelector(`[data-mention-picked="${id}"]`);
+  if (!el) return;
+  el.innerHTML = [...picks(id)].map(([uid, name]) => `<span class="pill" data-unpick="${uid}">@${esc(name)} ✕</span>`).join('') || '';
+  el.querySelectorAll('[data-unpick]').forEach(p => p.onclick = () => { picks(id).delete(Number(p.dataset.unpick)); renderPicked(id); });
+}
+let mentionTimer;
+function searchMentions(id, q) {
+  clearTimeout(mentionTimer);
+  const box = document.querySelector(`[data-mention-suggest="${id}"]`);
+  q = q.replace(/^@/, '').trim();
+  if (!q) { box.innerHTML = ''; return; }
+  mentionTimer = setTimeout(async () => {
+    const r = await call('GET', `/api/announcements/mentions/users?q=${encodeURIComponent(q)}`);
+    if (!r.ok) { box.innerHTML = `<span class="bad">${esc(r.json?.message || 'search failed')}</span>`; return; }
+    box.innerHTML = (r.json.data || []).map(u => `<span class="pill" data-pick="${u.id}" data-name="${esc(u.name)}">${esc(u.name)} #${u.id}</span>`).join('') || '<span class="muted">no match</span>';
+    box.querySelectorAll('[data-pick]').forEach(p => p.onclick = () => {
+      picks(id).set(Number(p.dataset.pick), p.dataset.name);
+      const body = document.querySelector(`[data-comment-body="${id}"]`);
+      body.value = `${body.value}${body.value && !body.value.endsWith(' ') ? ' ' : ''}@${p.dataset.name} `;
+      box.innerHTML = '';
+      document.querySelector(`[data-mention-q="${id}"]`).value = '';
+      renderPicked(id);
+    });
+  }, 250);
+}
+// A single toggle endpoint — see LikeService.
+async function toggleAnnouncementLike(id) {
+  await call('POST', `/api/announcements/${id}/like`);
+  loadVisible();
+}
+async function loadComments(announcementId) {
+  const r = await call('GET', `/api/announcements/${announcementId}/comments`);
+  const box = document.querySelector(`[data-comments="${announcementId}"]`);
+  if (!box) return;
+  if (!r.ok) { box.innerHTML = `<span class="bad">${esc(r.json?.message || 'error loading comments')}</span>`; return; }
+
+  box.innerHTML = (r.json.data || []).map(c => `
+    <div class="comment">
+      <strong>${esc(c.user?.name ?? 'user')}</strong>: ${esc(c.body ?? '')}
+      ${(c.mentions || []).length ? `<div class="muted">mentions: ${c.mentions.map(m => '@' + esc(m.name)).join(', ')}</div>` : ''}
+      ${c.media_url ? `<br><img src="${esc(c.media_url)}" style="max-height:120px">` : ''}
+      <span class="pill" data-like-comment="${c.id}">❤ ${c.likes_count ?? 0} ${c.liked_by_me ? '(liked)' : ''}</span>
+      <span class="pill" data-delete-comment="${c.id}">delete</span>
+    </div>
+  `).join('') || '<span class="muted">No comments yet.</span>';
+
+  (r.json.data || []).forEach(c => {
+    box.querySelector(`[data-like-comment="${c.id}"]`).onclick = async () => {
+      await call('POST', `/api/announcements/announcement/comments/${c.id}/like`);
+      loadComments(announcementId);
+    };
+    box.querySelector(`[data-delete-comment="${c.id}"]`).onclick = async () => { await call('DELETE', `/api/announcements/announcement/comments/${c.id}`); loadComments(announcementId); };
+  });
+}
+async function postComment(announcementId) {
+  const body = document.querySelector(`[data-comment-body="${announcementId}"]`).value;
+  const mediaPath = document.querySelector(`[data-comment-media="${announcementId}"]`).value;
+  const payload = {};
+  if (body) payload.body = body;
+  if (mediaPath) { payload.media_path = mediaPath; payload.media_type = $('annMediaType').value === 'video' ? 'image' : ($('annMediaType').value || 'image'); }
+  if (picks(announcementId).size) payload.mention_user_ids = [...picks(announcementId).keys()];
+
+  const r = await call('POST', `/api/announcements/${announcementId}/comments`, payload);
+  if (!r.ok) return alert(JSON.stringify(r.json || r.text));
+  document.querySelector(`[data-comment-body="${announcementId}"]`).value = '';
+  document.querySelector(`[data-comment-media="${announcementId}"]`).value = '';
+  picks(announcementId).clear();
+  renderPicked(announcementId);
+  loadComments(announcementId);
+}
+
+// ── 7. Admin reports ---------------------------------------------------------
+function reportUrl(path, extra = {}) {
+  const id = $('repId').value;
+  if (path.includes(':id') && !id) { alert('Set an announcement id.'); return null; }
+  const qs = new URLSearchParams();
+  if ($('repFrom').value) qs.set('from', $('repFrom').value);
+  if ($('repTo').value) qs.set('to', $('repTo').value);
+  if ($('repStore').value) qs.set('store_id', $('repStore').value);
+  Object.entries(extra).forEach(([k, v]) => qs.set(k, v));
+  return `/api/announcements/reports/${path.replace(':id', id)}${qs.toString() ? '?' + qs : ''}`;
+}
+async function report(path, extra) {
+  const url = reportUrl(path, extra);
+  if (url) show($('repResult'), await call('GET', url));
+}
+// CSV needs the auth header, so it's fetched and saved as a blob rather than linked.
+async function reportCsv(path, extra) {
+  const url = reportUrl(path, { ...extra, format: 'csv' });
+  if (!url) return;
+  const base = usingGateway ? '' : ($('apiBase')?.value || '').replace(/\/$/, '');
+  const res = await fetch(base + prefix + url, { headers: headers() });
+  if (!res.ok) return show($('repResult'), `${res.status} — ${(await res.text()).slice(0, 500)}`);
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (res.headers.get('content-disposition') || '').match(/filename="?([^";]+)/)?.[1] || 'report.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  show($('repResult'), `Downloaded ${a.download} (${blob.size} bytes)`);
+}
+
+refreshColorPreview();
+initConnection();
+</script>
+</body>
+</html>

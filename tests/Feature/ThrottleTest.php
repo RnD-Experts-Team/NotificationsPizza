@@ -244,6 +244,7 @@ class ThrottleTest extends TestCase
         $this->assertSame([
             'api/announcements/media/gifs/search',
             'api/announcements/media/gifs/trending',
+            'api/announcements/mentions/users',
             'api/announcements/unseen',
             'api/announcements/visible',
             'api/broadcasting/auth',
