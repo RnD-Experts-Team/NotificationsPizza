@@ -2,7 +2,6 @@
 
 namespace App\Models;
 
-use App\Enums\PollResultsVisibility;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -12,24 +11,22 @@ class AnnouncementPoll extends Model
     protected $fillable = [
         'announcement_id',
         'question',
-        'allow_multiple',
         'min_choices',
         'max_choices',
-        'results_visibility',
+        'show_results',
+        'show_results_before_vote',
         'show_voters',
         'allow_vote_change',
-        'allow_vote_retract',
         'closes_at',
     ];
 
     protected $casts = [
-        'allow_multiple' => 'boolean',
         'min_choices' => 'integer',
         'max_choices' => 'integer',
-        'results_visibility' => PollResultsVisibility::class,
+        'show_results' => 'boolean',
+        'show_results_before_vote' => 'boolean',
         'show_voters' => 'boolean',
         'allow_vote_change' => 'boolean',
-        'allow_vote_retract' => 'boolean',
         'closes_at' => 'datetime',
     ];
 
@@ -54,18 +51,24 @@ class AnnouncementPoll extends Model
         return $this->hasMany(AnnouncementPollVote::class, 'poll_id');
     }
 
+    /** Derived, not stored: anything but max_choices = 1. */
+    public function allowsMultiple(): bool
+    {
+        return $this->max_choices !== 1;
+    }
+
     public function isClosed(): bool
     {
         return $this->closes_at !== null && $this->closes_at->isPast();
     }
 
+    /**
+     * show_results + before_vote → always; show_results → after voting;
+     * neither → after closes_at (never, without one). Everyone sees them once closed.
+     */
     public function canSeeResults(bool $hasVoted): bool
     {
-        return match ($this->results_visibility) {
-            PollResultsVisibility::Always => true,
-            PollResultsVisibility::AfterVote => $hasVoted || $this->isClosed(),
-            PollResultsVisibility::AfterClose => $this->isClosed(),
-            PollResultsVisibility::Hidden => false,
-        };
+        return $this->isClosed()
+            || ($this->show_results && ($this->show_results_before_vote || $hasVoted));
     }
 }

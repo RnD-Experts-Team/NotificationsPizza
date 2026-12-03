@@ -19,8 +19,8 @@ use Illuminate\Support\Facades\DB;
  *
  * Filters (all optional): from / to (date range on the event — seen, liked,
  * commented, voted), store_id (only users of that store, via
- * user_store_roles). List methods return query builders so the controller
- * can page them as JSON or stream them as CSV from the same query.
+ * user_store_roles). List methods return query builders so the same query
+ * is paged as JSON or streamed as CSV.
  */
 class AnnouncementReportService
 {
@@ -71,7 +71,72 @@ class AnnouncementReportService
         ];
     }
 
-    public function summary(Announcement $announcement, array $filters): array
+    /** The lists one report holds; `voters` and `not_voted` only with a poll. */
+    public const LISTS = ['viewers', 'unseen', 'likers', 'comments', 'voters', 'not_voted'];
+
+    /**
+     * Everything about one announcement, each list on page 1. The next pages
+     * of one list come from listQuery() (?list=...&page=...).
+     */
+    public function full(Announcement $announcement, array $filters, int $perPage): array
+    {
+        $page = fn (string $list) => self::paginated($this->listQuery($announcement, $list, $filters), $perPage, 1);
+        $poll = $this->pollResults($announcement, $filters);
+
+        if ($poll !== null) {
+            $poll['voters'] = $page('voters');
+            $poll['not_voted'] = $page('not_voted');
+        }
+
+        return [
+            'announcement' => $announcement->only(['id', 'title', 'is_active', 'starts_at', 'ends_at', 'created_at']),
+            'summary' => $this->summary($announcement, $filters),
+            'viewers' => $page('viewers'),
+            'unseen' => $page('unseen'),
+            'likers' => $page('likers'),
+            'comments' => ['top_commenters' => $this->topCommenters($announcement, $filters)] + $page('comments'),
+            'poll' => $poll,
+        ];
+    }
+
+    /** One list's query, by name (see LISTS). Null for a poll list on a post without a poll. */
+    public function listQuery(Announcement $announcement, string $list, array $filters, ?int $optionId = null)
+    {
+        if (in_array($list, ['voters', 'not_voted'], true) && $announcement->poll === null) {
+            return null;
+        }
+
+        return match ($list) {
+            'viewers' => $this->viewers($announcement, 'seen', $filters),
+            'unseen' => $this->viewers($announcement, 'unseen', $filters),
+            'likers' => $this->likers($announcement, $filters),
+            'comments' => $this->comments($announcement, $filters),
+            'voters' => $this->pollVoters($announcement, null, $optionId, $filters),
+            'not_voted' => $this->pollVoters($announcement, 'not_voted', null, $filters),
+        };
+    }
+
+    /** `{data, meta}` — the one page shape every report list uses. */
+    public static function paginated($query, int $perPage, int $page): array
+    {
+        if ($query === null) {
+            return ['data' => [], 'meta' => ['current_page' => 1, 'per_page' => $perPage, 'total' => 0, 'last_page' => 1]];
+        }
+
+        $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+
+        return [
+            'data' => $paginator->items(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+            ],
+        ];
+    }
+
+    private function summary(Announcement $announcement, array $filters): array
     {
         $audience = $this->audience($filters)->count();
         $views = $this->scoped($announcement->userStates()->whereNotNull('seen_at'), $filters, 'seen_at')->count();
@@ -79,7 +144,6 @@ class AnnouncementReportService
         $poll = $announcement->poll;
 
         return [
-            'announcement' => $announcement->only(['id', 'title', 'is_active', 'starts_at', 'ends_at', 'created_at']),
             'audience_count' => $audience,
             'views_count' => $views,
             'view_rate' => $audience > 0 ? round($views / $audience * 100, 1) : 0.0,
@@ -96,7 +160,7 @@ class AnnouncementReportService
     }
 
     /** seen = who saw it and when (newest first); unseen = audience members who haven't. */
-    public function viewers(Announcement $announcement, string $status, array $filters)
+    private function viewers(Announcement $announcement, string $status, array $filters)
     {
         if ($status === 'unseen') {
             return $this->audience($filters)
@@ -123,7 +187,7 @@ class AnnouncementReportService
             ->orderBy('users.id');
     }
 
-    public function likers(Announcement $announcement, array $filters)
+    private function likers(Announcement $announcement, array $filters)
     {
         return $this->scoped(
             User::query()
@@ -139,7 +203,7 @@ class AnnouncementReportService
             ->orderBy('users.id');
     }
 
-    public function comments(Announcement $announcement, array $filters)
+    private function comments(Announcement $announcement, array $filters)
     {
         return $this->scoped($announcement->comments()->getQuery(), $filters, 'created_at')
             ->with(['user:id,name', 'mentionedUsers:id,name'])
@@ -148,7 +212,7 @@ class AnnouncementReportService
             ->orderByDesc('id');
     }
 
-    public function topCommenters(Announcement $announcement, array $filters, int $limit = 5): array
+    private function topCommenters(Announcement $announcement, array $filters, int $limit = 5): array
     {
         return $this->scoped($announcement->comments()->getQuery(), $filters, 'created_at')
             ->selectRaw('user_id, count(*) as comments_count')
@@ -161,8 +225,8 @@ class AnnouncementReportService
             ->all();
     }
 
-    /** Full results whatever the poll's results_visibility — this is the admin view. */
-    public function pollResults(Announcement $announcement, array $filters): ?array
+    /** Full results whatever the poll's show_results flags — this is the admin view. */
+    private function pollResults(Announcement $announcement, array $filters): ?array
     {
         $poll = $announcement->poll;
 
@@ -176,8 +240,11 @@ class AnnouncementReportService
         return [
             'id' => $poll->id,
             'question' => $poll->question,
-            'allow_multiple' => $poll->allow_multiple,
-            'results_visibility' => $poll->results_visibility->value,
+            'allow_multiple' => $poll->allowsMultiple(),
+            'min_choices' => $poll->min_choices,
+            'max_choices' => $poll->max_choices,
+            'show_results' => $poll->show_results,
+            'show_results_before_vote' => $poll->show_results_before_vote,
             'closes_at' => $poll->closes_at?->toIso8601String(),
             'is_closed' => $poll->isClosed(),
             'audience_count' => $audience,
@@ -197,7 +264,7 @@ class AnnouncementReportService
     }
 
     /** Each vote with who cast it and for what (?option_id= narrows); status not_voted = audience who didn't vote. */
-    public function pollVoters(Announcement $announcement, ?string $status, ?int $optionId, array $filters)
+    private function pollVoters(Announcement $announcement, ?string $status, ?int $optionId, array $filters)
     {
         $poll = $announcement->poll;
 

@@ -2,9 +2,11 @@
 
 namespace App\Http\Requests\Announcement;
 
+use App\Services\Announcement\AnnouncementReportService;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
-/** Filters shared by every admin report endpoint. All optional. */
+/** Filters shared by the admin report endpoints. All optional. */
 class AnnouncementReportFilterRequest extends FormRequest
 {
     public function authorize(): bool
@@ -20,8 +22,11 @@ class AnnouncementReportFilterRequest extends FormRequest
             'store_id' => ['nullable', 'string', 'max:100'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
             'format' => ['nullable', 'in:json,csv'],
-            // viewers: seen | unseen — poll voters: not_voted
-            'status' => ['nullable', 'in:seen,unseen,not_voted'],
+            // One list only (its own page), instead of the whole report. A CSV
+            // is always one list.
+            'list' => ['nullable', 'required_if:format,csv', Rule::in(AnnouncementReportService::LISTS)],
+            'page' => ['nullable', 'integer', 'min:1'],
+            // With list=voters: only the voters of this option.
             'option_id' => ['nullable', 'integer'],
         ];
     }
@@ -34,6 +39,11 @@ class AnnouncementReportFilterRequest extends FormRequest
     public function perPage(): int
     {
         return (int) ($this->validated('per_page') ?? config('services.announcements.reports.per_page', 25));
+    }
+
+    public function pageNumber(): int
+    {
+        return (int) ($this->validated('page') ?? 1);
     }
 
     public function wantsCsv(): bool

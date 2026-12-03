@@ -11,11 +11,27 @@ use Symfony\Component\HttpFoundation\Response;
 /**
  * Admin-only. Access is a pizzasys route rule on /announcements/reports/*,
  * like every other route in this service — no role check here.
- *
- * List endpoints page as JSON, or stream every row as CSV with ?format=csv.
  */
 class AnnouncementReportController extends Controller
 {
+    /** CSV header => attribute path on each row, per list. */
+    private const CSV_COLUMNS = [
+        'viewers' => ['id' => 'id', 'name' => 'name', 'email' => 'email', 'seen_at' => 'seen_at'],
+        'unseen' => ['id' => 'id', 'name' => 'name', 'email' => 'email'],
+        'likers' => ['id' => 'id', 'name' => 'name', 'email' => 'email', 'liked_at' => 'liked_at'],
+        'comments' => [
+            'id' => 'id',
+            'user_id' => 'user_id',
+            'user_name' => 'user.name',
+            'body' => 'body',
+            'media_type' => 'media_type',
+            'likes_count' => 'likes_count',
+            'created_at' => 'created_at',
+        ],
+        'voters' => ['id' => 'id', 'name' => 'name', 'email' => 'email', 'option_id' => 'option_id', 'option_label' => 'option_label', 'voted_at' => 'voted_at'],
+        'not_voted' => ['id' => 'id', 'name' => 'name', 'email' => 'email'],
+    ];
+
     public function __construct(
         private readonly AnnouncementReportService $service,
     ) {
@@ -26,86 +42,26 @@ class AnnouncementReportController extends Controller
         return response()->json($this->service->overview($request->filters()));
     }
 
-    public function summary(AnnouncementReportFilterRequest $request, Announcement $announcement): JsonResponse
+    /**
+     * No `list`: the whole report, every list on page 1.
+     * `list=...` (+ `page`): that one list's page. `format=csv&list=...`: every row of it.
+     */
+    public function show(AnnouncementReportFilterRequest $request, Announcement $announcement): Response
     {
-        return response()->json($this->service->summary($announcement, $request->filters()));
-    }
+        $list = $request->validated('list');
 
-    public function viewers(AnnouncementReportFilterRequest $request, Announcement $announcement): Response
-    {
-        $status = $request->validated('status') === 'unseen' ? 'unseen' : 'seen';
-
-        return $this->listResponse(
-            $request,
-            $this->service->viewers($announcement, $status, $request->filters()),
-            "announcement-{$announcement->id}-{$status}",
-            ['id' => 'id', 'name' => 'name', 'email' => 'email', 'seen_at' => 'seen_at'],
-        );
-    }
-
-    public function likers(AnnouncementReportFilterRequest $request, Announcement $announcement): Response
-    {
-        return $this->listResponse(
-            $request,
-            $this->service->likers($announcement, $request->filters()),
-            "announcement-{$announcement->id}-likes",
-            ['id' => 'id', 'name' => 'name', 'email' => 'email', 'liked_at' => 'liked_at'],
-        );
-    }
-
-    public function comments(AnnouncementReportFilterRequest $request, Announcement $announcement): Response
-    {
-        $query = $this->service->comments($announcement, $request->filters());
-
-        if ($request->wantsCsv()) {
-            return $this->listResponse($request, $query, "announcement-{$announcement->id}-comments", [
-                'id' => 'id',
-                'user_id' => 'user_id',
-                'user_name' => 'user.name',
-                'body' => 'body',
-                'media_type' => 'media_type',
-                'likes_count' => 'likes_count',
-                'created_at' => 'created_at',
-            ]);
+        if ($list === null) {
+            return response()->json($this->service->full($announcement, $request->filters(), $request->perPage()));
         }
 
-        return response()->json([
-            'top_commenters' => $this->service->topCommenters($announcement, $request->filters()),
-            'comments' => $query->paginate($request->perPage()),
-        ]);
-    }
+        $query = $this->service->listQuery($announcement, $list, $request->filters(), $request->validated('option_id'));
+        abort_if($query === null, 404, 'This announcement has no poll.');
 
-    public function poll(AnnouncementReportFilterRequest $request, Announcement $announcement): JsonResponse
-    {
-        $results = $this->service->pollResults($announcement, $request->filters());
-        abort_if($results === null, 404, 'This announcement has no poll.');
-
-        return response()->json($results);
-    }
-
-    public function pollVoters(AnnouncementReportFilterRequest $request, Announcement $announcement): Response
-    {
-        abort_unless($announcement->poll, 404, 'This announcement has no poll.');
-
-        $status = $request->validated('status') === 'not_voted' ? 'not_voted' : null;
-        $columns = $status === 'not_voted'
-            ? ['id' => 'id', 'name' => 'name', 'email' => 'email']
-            : ['id' => 'id', 'name' => 'name', 'email' => 'email', 'option_id' => 'option_id', 'option_label' => 'option_label', 'voted_at' => 'voted_at'];
-
-        return $this->listResponse(
-            $request,
-            $this->service->pollVoters($announcement, $status, $request->validated('option_id'), $request->filters()),
-            "announcement-{$announcement->id}-poll-".($status ?? 'votes'),
-            $columns,
-        );
-    }
-
-    /** @param  array<string, string>  $columns  CSV header => attribute path on each row */
-    private function listResponse(AnnouncementReportFilterRequest $request, $query, string $filename, array $columns): Response
-    {
         if (!$request->wantsCsv()) {
-            return response()->json($query->paginate($request->perPage()));
+            return response()->json(AnnouncementReportService::paginated($query, $request->perPage(), $request->pageNumber()));
         }
+
+        $columns = self::CSV_COLUMNS[$list];
 
         return response()->streamDownload(function () use ($query, $columns) {
             $out = fopen('php://output', 'w');
@@ -116,7 +72,7 @@ class AnnouncementReportController extends Controller
             }
 
             fclose($out);
-        }, "{$filename}.csv", ['Content-Type' => 'text/csv']);
+        }, "announcement-{$announcement->id}-{$list}.csv", ['Content-Type' => 'text/csv']);
     }
 
     private function csvValue(mixed $value): string

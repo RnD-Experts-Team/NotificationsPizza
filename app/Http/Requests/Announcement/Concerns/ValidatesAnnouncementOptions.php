@@ -2,9 +2,7 @@
 
 namespace App\Http\Requests\Announcement\Concerns;
 
-use App\Enums\PollResultsVisibility;
 use Illuminate\Contracts\Validation\Validator;
-use Illuminate\Validation\Rule;
 
 /**
  * The per-post `settings` and the optional `poll`, shared by the create and
@@ -21,8 +19,7 @@ trait ValidatesAnnouncementOptions
             'settings.likes_enabled' => ['sometimes', 'boolean'],
             'settings.mentions_enabled' => ['sometimes', 'boolean'],
             'settings.show_likes_count' => ['sometimes', 'boolean'],
-            'settings.notify_channels' => ['sometimes', 'nullable', 'array'],
-            'settings.notify_channels.*' => ['string', 'in:web,mobile'],
+            'settings.notify_enabled' => ['sometimes', 'boolean'],
         ];
     }
 
@@ -37,13 +34,13 @@ trait ValidatesAnnouncementOptions
             'poll.question' => [$optionsRequired ? 'required_with:poll' : 'sometimes', 'string', 'max:500'],
             'poll.options' => [$optionsRequired ? 'required_with:poll' : 'sometimes', 'array', 'min:2', 'max:'.$maxOptions],
             'poll.options.*' => ['required', 'string', 'max:'.$maxLength, 'distinct'],
-            'poll.allow_multiple' => ['sometimes', 'boolean'],
+            // max_choices: 1 = single choice, null = no limit.
             'poll.min_choices' => ['sometimes', 'integer', 'min:1'],
             'poll.max_choices' => ['sometimes', 'nullable', 'integer', 'min:1'],
-            'poll.results_visibility' => ['sometimes', Rule::enum(PollResultsVisibility::class)],
+            'poll.show_results' => ['sometimes', 'boolean'],
+            'poll.show_results_before_vote' => ['sometimes', 'boolean'],
             'poll.show_voters' => ['sometimes', 'boolean'],
             'poll.allow_vote_change' => ['sometimes', 'boolean'],
-            'poll.allow_vote_retract' => ['sometimes', 'boolean'],
             'poll.closes_at' => ['sometimes', 'nullable', 'date', 'after:now'],
         ];
     }
@@ -70,6 +67,13 @@ trait ValidatesAnnouncementOptions
 
         if ($optionCount !== null && $min !== null && (int) $min > $optionCount) {
             $validator->errors()->add('poll.min_choices', 'min_choices cannot be greater than the number of options.');
+        }
+
+        // "Before voting" only means something when results are shown at all.
+        if (filter_var($poll['show_results_before_vote'] ?? false, FILTER_VALIDATE_BOOL)
+            && array_key_exists('show_results', $poll)
+            && !filter_var($poll['show_results'], FILTER_VALIDATE_BOOL)) {
+            $validator->errors()->add('poll.show_results_before_vote', 'show_results_before_vote needs show_results to be true.');
         }
     }
 }

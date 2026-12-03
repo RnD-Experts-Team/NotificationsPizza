@@ -73,7 +73,7 @@ class AnnouncementMentionTest extends TestCase
 
     public function test_mentions_can_be_turned_off_per_post(): void
     {
-        $this->announcement->update(['settings' => ['mentions_enabled' => false]]);
+        $this->announcement->saveSettings(['mentions_enabled' => false]);
 
         $this->comment(['body' => 'hi', 'mention_user_ids' => [10]])
             ->assertUnprocessable()
@@ -127,7 +127,7 @@ class AnnouncementMentionTest extends TestCase
     {
         $response = $this->postJson('/api/announcements', [
             'title' => 'Welcome', 'body' => 'Thanks @Ahmad', 'mention_user_ids' => [10, $this->authUser->id],
-            'settings' => ['notify_channels' => []],
+            'settings' => ['notify_enabled' => false],
         ], $this->headers())
             ->assertCreated()
             ->assertJsonPath('mentions', [['id' => 10, 'name' => 'Ahmad']]);
@@ -142,7 +142,7 @@ class AnnouncementMentionTest extends TestCase
     public function test_editing_the_body_mentions_syncs_and_only_new_people_are_notified(): void
     {
         $id = $this->postJson('/api/announcements', [
-            'title' => 'T', 'body' => '@Ahmad', 'mention_user_ids' => [10], 'settings' => ['notify_channels' => []],
+            'title' => 'T', 'body' => '@Ahmad', 'mention_user_ids' => [10], 'settings' => ['notify_enabled' => false],
         ], $this->headers())->json('id');
 
         // Ahmad stays, Sara is added: only Sara is notified this time.
@@ -165,7 +165,7 @@ class AnnouncementMentionTest extends TestCase
     public function test_the_visible_list_carries_the_body_mentions(): void
     {
         $this->postJson('/api/announcements', [
-            'title' => 'T', 'body' => '@Sara', 'mention_user_ids' => [11], 'settings' => ['notify_channels' => []],
+            'title' => 'T', 'body' => '@Sara', 'mention_user_ids' => [11], 'settings' => ['notify_enabled' => false],
         ], $this->headers())->assertCreated();
 
         $byTitle = collect($this->getJson('/api/announcements/visible', $this->headers())->assertOk()->json())->keyBy('title');

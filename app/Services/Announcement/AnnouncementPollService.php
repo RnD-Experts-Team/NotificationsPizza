@@ -11,13 +11,12 @@ class AnnouncementPollService
 {
     private const SETTING_KEYS = [
         'question',
-        'allow_multiple',
         'min_choices',
         'max_choices',
-        'results_visibility',
+        'show_results',
+        'show_results_before_vote',
         'show_voters',
         'allow_vote_change',
-        'allow_vote_retract',
         'closes_at',
     ];
 
@@ -60,12 +59,6 @@ class AnnouncementPollService
             $poll = $announcement->poll()->create($fields);
             $this->replaceOptions($poll, $data['options']);
         } else {
-            // Single choice stored max_choices = 1; switching to multiple
-            // without a new limit means "no limit", not "still one".
-            if (($data['allow_multiple'] ?? false) && !$poll->allow_multiple && !array_key_exists('max_choices', $data)) {
-                $fields['max_choices'] = null;
-            }
-
             $poll->update($fields);
 
             if (array_key_exists('options', $data) && $data['options'] !== $poll->options()->pluck('label')->all()) {
@@ -81,7 +74,7 @@ class AnnouncementPollService
             }
         }
 
-        $this->normalizeChoiceLimits($poll);
+        $this->assertChoiceLimits($poll);
     }
 
     /** Replaces the user's whole vote with $optionIds — safe to resend. */
@@ -91,17 +84,18 @@ class AnnouncementPollService
 
         $optionIds = collect($optionIds)->map(fn ($id) => (int) $id)->unique()->sort()->values()->all();
         $count = count($optionIds);
+        $min = $poll->min_choices;
+        $max = $poll->max_choices;
 
-        if (!$poll->allow_multiple && $count !== 1) {
-            throw ValidationException::withMessages(['option_ids' => 'This poll allows exactly one choice.']);
-        }
+        if ($count < $min || ($max !== null && $count > $max)) {
+            $message = match (true) {
+                $max === 1 => 'This poll allows exactly one choice.',
+                $max === null => "Pick at least {$min} options.",
+                $min === $max => "Pick exactly {$min} options.",
+                default => "Pick between {$min} and {$max} options.",
+            };
 
-        if ($poll->allow_multiple && ($count < $poll->min_choices || ($poll->max_choices !== null && $count > $poll->max_choices))) {
-            $range = $poll->max_choices !== null
-                ? "between {$poll->min_choices} and {$poll->max_choices}"
-                : "at least {$poll->min_choices}";
-
-            throw ValidationException::withMessages(['option_ids' => "Pick {$range} options."]);
+            throw ValidationException::withMessages(['option_ids' => $message]);
         }
 
         DB::transaction(function () use ($poll, $userId, $optionIds) {
@@ -134,7 +128,7 @@ class AnnouncementPollService
     {
         $this->assertOpen($poll);
 
-        if (!$poll->allow_vote_retract) {
+        if (!$poll->allow_vote_change) {
             throw ValidationException::withMessages(['option_ids' => 'Votes on this poll cannot be removed.']);
         }
 
@@ -143,7 +137,7 @@ class AnnouncementPollService
 
     /**
      * The poll as $userId may see it. Counts are left out (null) — not just
-     * flagged — when the poll's results_visibility says this user can't see
+     * flagged — when the poll's show_results flags say this user can't see
      * them yet, so a client can't read them off the API. $fullResults is
      * for admin views.
      */
@@ -164,13 +158,13 @@ class AnnouncementPollService
         return [
             'id' => $poll->id,
             'question' => $poll->question,
-            'allow_multiple' => $poll->allow_multiple,
+            'allow_multiple' => $poll->allowsMultiple(),
             'min_choices' => $poll->min_choices,
             'max_choices' => $poll->max_choices,
-            'results_visibility' => $poll->results_visibility->value,
+            'show_results' => $poll->show_results,
+            'show_results_before_vote' => $poll->show_results_before_vote,
             'show_voters' => $poll->show_voters,
             'allow_vote_change' => $poll->allow_vote_change,
-            'allow_vote_retract' => $poll->allow_vote_retract,
             'closes_at' => $poll->closes_at?->toIso8601String(),
             'is_closed' => $poll->isClosed(),
             'can_see_results' => $canSee,
@@ -206,17 +200,12 @@ class AnnouncementPollService
     }
 
     /**
-     * Single choice is always exactly one pick. For multiple choice the
-     * limits are checked against the final option count here too, since a
-     * partial update may change one side without the other.
+     * Checked against the final option count, since a partial update may
+     * change one side without the other.
      */
-    private function normalizeChoiceLimits(AnnouncementPoll $poll): void
+    private function assertChoiceLimits(AnnouncementPoll $poll): void
     {
-        if (!$poll->allow_multiple) {
-            $poll->update(['min_choices' => 1, 'max_choices' => 1]);
-
-            return;
-        }
+        $poll->refresh(); // picks up column defaults (max_choices = 1) on a new poll
 
         $optionCount = $poll->options()->count();
         $min = $poll->min_choices ?? 1;

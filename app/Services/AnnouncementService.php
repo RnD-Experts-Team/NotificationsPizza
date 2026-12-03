@@ -24,11 +24,19 @@ class AnnouncementService
     ) {
     }
 
-    /** The admin list: counts are always shown, whatever the post's settings. */
+    /**
+     * The admin list: every count (likes, comments, views, poll voters), the
+     * settings, mentions and full poll results — whatever the post's own
+     * settings hide from users. Names live in the report endpoint.
+     */
     public function paginateForAdmin(int $perPage = 15, ?int $userId = null): LengthAwarePaginator
     {
         return Announcement::query()
-            ->withCount('likes')
+            ->withCount([
+                'likes',
+                'comments',
+                'userStates as views_count' => fn ($q) => $q->whereNotNull('seen_at'),
+            ])
             ->when($userId !== null, fn ($query) => $query->with(['likes' => function ($q) use ($userId) {
                 $q->where('user_id', $userId);
             }]))
@@ -66,8 +74,10 @@ class AnnouncementService
                 'media_duration_seconds' => $data['media_duration_seconds'] ?? null,
                 'color_start' => $data['color_start'] ?? null,
                 'color_end' => $data['color_end'] ?? null,
-                'settings' => $data['settings'] ?? [],
             ]);
+
+            // Always a row, so the post keeps today's defaults if they change later.
+            $announcement->saveSettings((array) ($data['settings'] ?? []));
 
             if (!empty($data['poll'])) {
                 $this->pollService->save($announcement, $data['poll']);
@@ -103,10 +113,11 @@ class AnnouncementService
                 'media_duration_seconds' => array_key_exists('media_duration_seconds', $data) ? $data['media_duration_seconds'] : $announcement->media_duration_seconds,
                 'color_start' => array_key_exists('color_start', $data) ? $data['color_start'] : $announcement->color_start,
                 'color_end' => array_key_exists('color_end', $data) ? $data['color_end'] : $announcement->color_end,
-                // Partial: only the keys sent change; the rest keep this post's
-                // own value, or keep following the default.
-                'settings' => array_merge($announcement->storedSettings(), (array) ($data['settings'] ?? [])),
             ]);
+
+            if (array_key_exists('settings', $data)) {
+                $announcement->saveSettings((array) $data['settings']);
+            }
 
             if (array_key_exists('poll', $data)) {
                 $this->pollService->save($announcement, $data['poll']);
@@ -276,8 +287,12 @@ class AnnouncementService
 
     private function notify(Announcement $announcement, string $type): void
     {
+        if (!$announcement->setting('notify_enabled')) {
+            return;
+        }
+
         dispatch(new SendBulkNotificationJob(
-            channels: (array) $announcement->setting('notify_channels'),
+            channels: (array) config('services.announcements.default_notify_channels', ['web']),
             payload: [
                 'type' => $type,
                 'title' => $announcement->title,

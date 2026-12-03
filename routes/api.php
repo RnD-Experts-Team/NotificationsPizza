@@ -51,12 +51,8 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     // "reports" would be read as an announcement id.
     Route::prefix('reports')->group(function () {
         Route::get('/overview', [AnnouncementReportController::class, 'overview']);
-        Route::get('/{announcement}', [AnnouncementReportController::class, 'summary']);
-        Route::get('/{announcement}/viewers', [AnnouncementReportController::class, 'viewers']);
-        Route::get('/{announcement}/likers', [AnnouncementReportController::class, 'likers']);
-        Route::get('/{announcement}/comments', [AnnouncementReportController::class, 'comments']);
-        Route::get('/{announcement}/poll', [AnnouncementReportController::class, 'poll']);
-        Route::get('/{announcement}/poll/voters', [AnnouncementReportController::class, 'pollVoters']);
+        // One report per post; ?list=...&page=... for more of one list, ?format=csv&list=... to export it.
+        Route::get('/{announcement}', [AnnouncementReportController::class, 'show']);
     });
 
     Route::get('/{announcement}', [AnnouncementController::class, 'show']);

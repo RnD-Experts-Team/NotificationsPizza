@@ -55,8 +55,8 @@ return [
         'max_video_bytes' => (int) env('ANNOUNCEMENTS_MAX_VIDEO_BYTES', 100 * 1024 * 1024),
         'max_image_kb' => (int) env('ANNOUNCEMENTS_MAX_IMAGE_KB', 10240),
         'comment_max_length' => (int) env('ANNOUNCEMENTS_COMMENT_MAX_LENGTH', 2000),
-        // Channels a new/updated announcement notifies on unless the post
-        // chooses its own (settings.notify_channels): web, mobile.
+        // Channels a new/updated announcement notifies on (web, mobile).
+        // A post can only turn the notification off (settings.notify_enabled).
         'default_notify_channels' => array_values(array_filter(array_map('trim', explode(',', (string) env('ANNOUNCEMENTS_NOTIFY_CHANNELS', 'web'))))),
 
         'poll' => [

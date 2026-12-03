@@ -4,6 +4,7 @@ namespace Tests\Feature\Announcement;
 
 use App\Models\Announcement;
 use App\Models\AnnouncementComment;
+use App\Models\AnnouncementSetting;
 use App\Models\InAppNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\Concerns\FakesAuthServer;
@@ -22,7 +23,10 @@ class AnnouncementSettingsTest extends TestCase
 
     private function makePost(array $settings = []): Announcement
     {
-        return Announcement::create(['title' => 'A', 'body' => 'B', 'settings' => $settings]);
+        $announcement = Announcement::create(['title' => 'A', 'body' => 'B']);
+        $announcement->saveSettings($settings);
+
+        return $announcement;
     }
 
     public function test_a_new_post_gets_every_default_setting(): void
@@ -34,8 +38,22 @@ class AnnouncementSettingsTest extends TestCase
                 'likes_enabled' => true,
                 'mentions_enabled' => true,
                 'show_likes_count' => true,
-                'notify_channels' => ['web'],
+                'notify_enabled' => true,
             ]);
+
+        $this->assertSame(1, AnnouncementSetting::count());
+    }
+
+    public function test_a_post_without_a_settings_row_uses_the_defaults(): void
+    {
+        $announcement = Announcement::create(['title' => 'Old', 'body' => 'B']);
+
+        $this->assertSame(0, AnnouncementSetting::count());
+        $this->assertTrue($announcement->setting('comments_enabled'));
+        $this->getJson("/api/announcements/{$announcement->id}", $this->headers())
+            ->assertOk()
+            ->assertJsonPath('settings.likes_enabled', true)
+            ->assertJsonPath('settings.notify_enabled', true);
     }
 
     public function test_comments_can_be_turned_off_per_post(): void
@@ -66,7 +84,7 @@ class AnnouncementSettingsTest extends TestCase
         $this->assertArrayHasKey('likes_count', $response->json('1'));
     }
 
-    public function test_an_update_changes_only_the_settings_it_sends_and_stores_only_overrides(): void
+    public function test_an_update_changes_only_the_settings_it_sends(): void
     {
         $announcement = $this->makePost(['likes_enabled' => false]);
 
@@ -76,38 +94,49 @@ class AnnouncementSettingsTest extends TestCase
             ->assertJsonPath('settings.comments_enabled', false)
             ->assertJsonPath('settings.mentions_enabled', true);
 
-        $this->assertEqualsCanonicalizing(
-            ['likes_enabled' => false, 'comments_enabled' => false],
-            $announcement->fresh()->storedSettings(),
-        );
+        $this->assertSame(1, AnnouncementSetting::count());
     }
 
-    public function test_unknown_setting_keys_are_not_stored(): void
+    public function test_unknown_setting_keys_are_ignored(): void
     {
         $announcement = $this->makePost(['comments_enabled' => false, 'nonsense' => 1]);
 
-        $this->assertSame(['comments_enabled' => false], $announcement->fresh()->storedSettings());
+        $this->assertFalse($announcement->fresh()->setting('comments_enabled'));
+        $this->assertNull($announcement->fresh()->setting('nonsense'));
     }
 
-    public function test_the_post_notifies_on_its_own_channels(): void
+    public function test_the_post_notification_can_be_turned_off_and_uses_the_configured_channels(): void
     {
         $this->postJson('/api/announcements', [
-            'title' => 'A', 'body' => 'B', 'settings' => ['notify_channels' => ['mobile']],
+            'title' => 'A', 'body' => 'B', 'settings' => ['notify_enabled' => false],
         ], $this->headers())->assertCreated();
 
-        // mobile only: no in-app (web) notification row is written
         $this->assertSame(0, InAppNotification::count());
 
+        // Channels come from config: mobile only writes no in-app (web) row.
+        config(['services.announcements.default_notify_channels' => ['mobile']]);
         $this->postJson('/api/announcements', ['title' => 'C', 'body' => 'D'], $this->headers())->assertCreated();
+        $this->assertSame(0, InAppNotification::count());
 
+        config(['services.announcements.default_notify_channels' => ['web']]);
+        $this->postJson('/api/announcements', ['title' => 'E', 'body' => 'F'], $this->headers())->assertCreated();
         $this->assertSame(1, InAppNotification::count());
     }
 
-    public function test_an_unsupported_channel_is_rejected(): void
+    public function test_a_non_boolean_setting_is_rejected(): void
     {
         $this->postJson('/api/announcements', [
-            'title' => 'A', 'body' => 'B', 'settings' => ['notify_channels' => ['sms']],
-        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('settings.notify_channels.0');
+            'title' => 'A', 'body' => 'B', 'settings' => ['notify_enabled' => 'sometimes'],
+        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('settings.notify_enabled');
+    }
+
+    public function test_deleting_the_post_removes_its_settings_row(): void
+    {
+        $announcement = $this->makePost(['likes_enabled' => false]);
+
+        $this->deleteJson("/api/announcements/{$announcement->id}", [], $this->headers())->assertOk();
+
+        $this->assertSame(0, AnnouncementSetting::count());
     }
 
     public function test_the_comment_length_limit_comes_from_config(): void

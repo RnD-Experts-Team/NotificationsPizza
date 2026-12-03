@@ -14,13 +14,16 @@ return new class extends Migration
             $table->id();
             $table->foreignId('announcement_id')->unique()->constrained('announcements')->cascadeOnDelete();
             $table->string('question', 500);
-            $table->boolean('allow_multiple')->default(false);
+            // max_choices = 1 is single choice; > 1 or null (no limit) is multiple.
             $table->unsignedSmallInteger('min_choices')->default(1);
-            $table->unsignedSmallInteger('max_choices')->nullable();
-            $table->string('results_visibility', 20)->default('after_vote');
+            $table->unsignedSmallInteger('max_choices')->nullable()->default(1);
+            // Results for voters only (true), also before voting (+ before_vote),
+            // or not until closes_at (false; never, when there is no closes_at).
+            $table->boolean('show_results')->default(true);
+            $table->boolean('show_results_before_vote')->default(false);
             $table->boolean('show_voters')->default(false);
+            // Change and retract alike.
             $table->boolean('allow_vote_change')->default(true);
-            $table->boolean('allow_vote_retract')->default(true);
             $table->timestamp('closes_at')->nullable();
             $table->timestamps();
         });

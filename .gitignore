@@ -23,3 +23,6 @@ Homestead.json
 Homestead.yaml
 Thumbs.db
 /docs
+
+# Local test pages (they would be served publicly from public/)
+/public/*-test.html

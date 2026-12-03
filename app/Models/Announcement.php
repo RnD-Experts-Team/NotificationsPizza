@@ -3,7 +3,6 @@
 namespace App\Models;
 
 use App\Services\Announcement\AnnouncementMediaService;
-use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -13,18 +12,6 @@ class Announcement extends Model
     use Concerns\Likeable;
     use Concerns\Mentionable;
 
-    /**
-     * Per-post options. Only keys a post sets explicitly are stored; the
-     * rest come from here on every read. notify_channels null = the system
-     * default (services.announcements.default_notify_channels).
-     */
-    public const DEFAULT_SETTINGS = [
-        'comments_enabled' => true,
-        'likes_enabled' => true,
-        'mentions_enabled' => true,
-        'show_likes_count' => true,
-        'notify_channels' => null,
-    ];
 
     protected $fillable = [
         'type',
@@ -42,7 +29,6 @@ class Announcement extends Model
         'media_duration_seconds',
         'color_start',
         'color_end',
-        'settings',
     ];
 
     protected $casts = [
@@ -63,6 +49,11 @@ class Announcement extends Model
         'media_url',
     ];
 
+    /** Every response and every setting() check needs them. */
+    protected $with = [
+        'settings',
+    ];
+
     /**
      * The comments FK cascades in the database, which skips model events —
      * delete them as models first so their likes and mentions go too.
@@ -74,43 +65,27 @@ class Announcement extends Model
         });
     }
 
-    public static function defaultSettings(): array
+    /** A post without a settings row behaves as if it had one with the defaults. */
+    public function settings(): HasOne
     {
-        return array_merge(self::DEFAULT_SETTINGS, [
-            'notify_channels' => (array) config('services.announcements.default_notify_channels', ['web']),
-        ]);
-    }
-
-    /**
-     * Reads always return the full set (stored overrides merged over the
-     * defaults); writes keep only known keys and drop nulls, so a default
-     * changed later still reaches every post that never overrode it.
-     */
-    protected function settings(): Attribute
-    {
-        return Attribute::make(
-            get: fn (?string $value) => array_merge(static::defaultSettings(), array_filter(
-                $value ? (array) json_decode($value, true) : [],
-                fn ($v) => $v !== null,
-            )),
-            set: fn (?array $value) => $value === null ? null : json_encode(array_filter(
-                array_intersect_key($value, self::DEFAULT_SETTINGS),
-                fn ($v) => $v !== null,
-            )),
-        );
-    }
-
-    /** Only the keys this post set itself — the base for a partial update. */
-    public function storedSettings(): array
-    {
-        $raw = $this->getAttributes()['settings'] ?? null;
-
-        return $raw ? (array) json_decode($raw, true) : [];
+        return $this->hasOne(AnnouncementSetting::class)->withDefault(AnnouncementSetting::DEFAULTS);
     }
 
     public function setting(string $key): mixed
     {
-        return $this->settings[$key] ?? null;
+        return $this->settings->getAttribute($key);
+    }
+
+    /** Partial: only the known keys sent change; the rest keep their value. */
+    public function saveSettings(array $values): void
+    {
+        $values = array_intersect_key($values, AnnouncementSetting::DEFAULTS);
+
+        if ($values !== [] || !$this->settings()->exists()) {
+            $this->settings()->updateOrCreate([], $values);
+        }
+
+        $this->unsetRelation('settings');
     }
 
     /** Active and inside its starts_at / ends_at window right now. */
