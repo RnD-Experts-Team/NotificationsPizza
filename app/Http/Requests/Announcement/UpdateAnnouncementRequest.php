@@ -2,12 +2,17 @@
 
 namespace App\Http\Requests\Announcement;
 
+use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementOptions;
+use App\Http\Requests\Announcement\Concerns\ValidatesMentions;
 use App\Rules\MediaUrl;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 
 class UpdateAnnouncementRequest extends FormRequest
 {
+    use ValidatesAnnouncementOptions;
+    use ValidatesMentions;
+
     public function authorize(): bool
     {
         return true;
@@ -15,7 +20,7 @@ class UpdateAnnouncementRequest extends FormRequest
 
     public function rules(): array
     {
-        return [
+        return array_merge([
             'type' => ['sometimes', 'nullable', 'string', 'max:50'],
             'title' => ['sometimes', 'required', 'string', 'max:255'],
             'body' => ['sometimes', 'required', 'string'],
@@ -31,12 +36,15 @@ class UpdateAnnouncementRequest extends FormRequest
             'media_duration_seconds' => ['sometimes', 'nullable', 'integer', 'min:0'],
             'color_start' => ['sometimes', 'nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'color_end' => ['sometimes', 'nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
-        ];
+        ], $this->settingsRules(), $this->pollRules(optionsRequired: false), $this->mentionRules());
     }
 
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator) {
+            $this->validatePollChoices($validator);
+            $this->validateMentions($validator);
+
             if ($this->filled('color_end') && !$this->filled('color_start')) {
                 $validator->errors()->add('color_end', 'color_end requires color_start to also be set.');
             }

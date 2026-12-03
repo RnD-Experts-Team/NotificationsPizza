@@ -14,9 +14,7 @@ class UploadAnnouncementImageRequest extends FormRequest
     public function rules(): array
     {
         return [
-            // TBD with the manager: no size cap was given for images/GIFs, only
-            // for video. 10 MB is a safe default until that's confirmed.
-            'media' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,gif', 'max:10240'],
+            'media' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,gif', 'max:'.(int) config('services.announcements.max_image_kb', 10240)],
         ];
     }
 }

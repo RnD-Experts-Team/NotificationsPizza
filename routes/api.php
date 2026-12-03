@@ -3,6 +3,9 @@
 use App\Http\Controllers\AnnouncementCommentController;
 use App\Http\Controllers\AnnouncementController;
 use App\Http\Controllers\AnnouncementMediaController;
+use App\Http\Controllers\AnnouncementMentionController;
+use App\Http\Controllers\AnnouncementPollController;
+use App\Http\Controllers\AnnouncementReportController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\NotificationController;
 
@@ -40,12 +43,29 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     Route::delete('/announcement/comments/{comment}', [AnnouncementCommentController::class, 'destroy']);
     Route::post('/announcement/comments/{comment}/like', [AnnouncementCommentController::class, 'toggleLike']);
 
+    // The @ picker searches on every keystroke, so it gets the polling tier.
+    Route::get('/mentions/users', [AnnouncementMentionController::class, 'users'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
+
+    // Admin reports. Admin-only through a pizzasys rule on
+    // /announcements/reports/* — must stay above /{announcement}, or
+    // "reports" would be read as an announcement id.
+    Route::prefix('reports')->group(function () {
+        Route::get('/overview', [AnnouncementReportController::class, 'overview']);
+        // One report per post; ?list=...&page=... for more of one list, ?format=csv&list=... to export it.
+        Route::get('/{announcement}', [AnnouncementReportController::class, 'show']);
+    });
+
     Route::get('/{announcement}', [AnnouncementController::class, 'show']);
     Route::put('/{announcement}', [AnnouncementController::class, 'update']);
     Route::delete('/{announcement}', [AnnouncementController::class, 'destroy']);
     Route::post('/{announcement}/like', [AnnouncementController::class, 'toggleLike']);
     Route::get('/{announcement}/comments', [AnnouncementCommentController::class, 'index']);
     Route::post('/{announcement}/comments', [AnnouncementCommentController::class, 'store']);
+
+    // Poll: PUT replaces the user's whole vote (safe to resend).
+    Route::put('/{announcement}/poll/vote', [AnnouncementPollController::class, 'vote']);
+    Route::delete('/{announcement}/poll/vote', [AnnouncementPollController::class, 'retract']);
+    Route::get('/{announcement}/poll/voters', [AnnouncementPollController::class, 'voters']);
 });
 
 Route::middleware(['throttle:api', 'auth.token.store'])->prefix('notifications')->group(function () {

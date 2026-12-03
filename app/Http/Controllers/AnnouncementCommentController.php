@@ -30,7 +30,7 @@ class AnnouncementCommentController extends Controller
     {
         $userId = (int) $request->user()->id;
 
-        $comment = $this->service->create($announcement->id, $userId, $request->validated());
+        $comment = $this->service->create($announcement, $userId, $request->validated());
 
         return response()->json($comment, 201);
     }
@@ -48,6 +48,8 @@ class AnnouncementCommentController extends Controller
 
     public function toggleLike(Request $request, AnnouncementComment $comment): JsonResponse
     {
+        abort_unless($comment->announcement->setting('likes_enabled'), 403, 'Likes are turned off for this announcement.');
+
         $userId = (int) $request->user()->id;
 
         return response()->json($comment->toggleLike($userId));

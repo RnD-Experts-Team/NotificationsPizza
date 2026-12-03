@@ -2,9 +2,14 @@
 
 namespace App\Services\Announcement;
 
+use App\Jobs\SendBulkNotificationJob;
+use App\Models\Announcement;
 use App\Models\AnnouncementComment;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class AnnouncementCommentService
 {
@@ -21,7 +26,7 @@ class AnnouncementCommentService
     {
         return AnnouncementComment::query()
             ->where('announcement_id', $announcementId)
-            ->with('user:id,name')
+            ->with(['user:id,name', 'mentionedUsers:id,name'])
             ->withCount('likes')
             ->with(['likes' => function ($query) use ($userId) {
                 $query->where('user_id', $userId);
@@ -32,19 +37,57 @@ class AnnouncementCommentService
                 $comment->setAttribute('liked_by_me', $comment->likes->isNotEmpty());
                 $comment->makeHidden('likes');
 
-                return $comment;
+                return $this->withMentions($comment);
             });
     }
 
-    public function create(int $announcementId, int $userId, array $data): AnnouncementComment
+    public function create(Announcement $announcement, int $userId, array $data): AnnouncementComment
     {
-        return AnnouncementComment::query()->create([
-            'announcement_id' => $announcementId,
-            'user_id' => $userId,
-            'body' => $data['body'] ?? null,
-            'media_path' => $data['media_path'] ?? null,
-            'media_type' => $data['media_type'] ?? null,
-        ])->load('user:id,name');
+        if (!$announcement->setting('comments_enabled')) {
+            throw new AuthorizationException('Comments are turned off for this announcement.');
+        }
+
+        $mentionIds = (array) ($data['mention_user_ids'] ?? []);
+
+        if ($mentionIds !== [] && !$announcement->setting('mentions_enabled')) {
+            throw ValidationException::withMessages([
+                'mention_user_ids' => 'Mentions are turned off for this announcement.',
+            ]);
+        }
+
+        [$comment, $mentioned] = DB::transaction(function () use ($announcement, $userId, $data, $mentionIds) {
+            $comment = AnnouncementComment::query()->create([
+                'announcement_id' => $announcement->id,
+                'user_id' => $userId,
+                'body' => $data['body'] ?? null,
+                'media_path' => $data['media_path'] ?? null,
+                'media_type' => $data['media_type'] ?? null,
+            ]);
+
+            return [$comment, $comment->addMentions($mentionIds, $userId)];
+        });
+
+        $comment->load(['user:id,name', 'mentionedUsers:id,name']);
+
+        // Never dispatch with an empty list: SendBulkNotificationJob treats
+        // "no user ids" as "every user".
+        if ($mentioned !== []) {
+            dispatch(new SendBulkNotificationJob(
+                channels: (array) config('services.announcements.mentions.notify_channels', ['web']),
+                payload: [
+                    'type' => 'announcement.comment.mention',
+                    'title' => ($comment->user?->name ?? 'Someone').' mentioned you in a comment',
+                    'body' => Str::limit((string) $comment->body, 120),
+                    'action_url' => "/announcements/{$announcement->id}?comment={$comment->id}",
+                    'announcement_id' => $announcement->id,
+                    'comment_id' => $comment->id,
+                    'mentioned_by' => ['id' => $userId, 'name' => $comment->user?->name],
+                ],
+                userIds: $mentioned,
+            ));
+        }
+
+        return $this->withMentions($comment);
     }
 
     /**
@@ -63,5 +106,10 @@ class AnnouncementCommentService
         $comment->delete();
 
         $this->mediaService->deleteByPath($mediaPath);
+    }
+
+    private function withMentions(AnnouncementComment $comment): AnnouncementComment
+    {
+        return $comment->exposeMentions();
     }
 }

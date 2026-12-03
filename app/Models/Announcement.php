@@ -5,10 +5,13 @@ namespace App\Models;
 use App\Services\Announcement\AnnouncementMediaService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Announcement extends Model
 {
     use Concerns\Likeable;
+    use Concerns\Mentionable;
+
 
     protected $fillable = [
         'type',
@@ -46,6 +49,55 @@ class Announcement extends Model
         'media_url',
     ];
 
+    /** Every response and every setting() check needs them. */
+    protected $with = [
+        'settings',
+    ];
+
+    /**
+     * The comments FK cascades in the database, which skips model events —
+     * delete them as models first so their likes and mentions go too.
+     */
+    protected static function booted(): void
+    {
+        static::deleting(function (Announcement $announcement): void {
+            $announcement->comments()->get()->each->delete();
+        });
+    }
+
+    /** A post without a settings row behaves as if it had one with the defaults. */
+    public function settings(): HasOne
+    {
+        return $this->hasOne(AnnouncementSetting::class)->withDefault(AnnouncementSetting::DEFAULTS);
+    }
+
+    public function setting(string $key): mixed
+    {
+        return $this->settings->getAttribute($key);
+    }
+
+    /** Partial: only the known keys sent change; the rest keep their value. */
+    public function saveSettings(array $values): void
+    {
+        $values = array_intersect_key($values, AnnouncementSetting::DEFAULTS);
+
+        if ($values !== [] || !$this->settings()->exists()) {
+            $this->settings()->updateOrCreate([], $values);
+        }
+
+        $this->unsetRelation('settings');
+    }
+
+    /** Active and inside its starts_at / ends_at window right now. */
+    public function isLive(): bool
+    {
+        $now = now();
+
+        return $this->is_active
+            && ($this->starts_at === null || $this->starts_at->lte($now))
+            && ($this->ends_at === null || $this->ends_at->gte($now));
+    }
+
     /**
      * Computed from the stored `media_path` (a disk-relative path for our
      * own uploads, or an external GIF-provider URL passed through as-is) —
@@ -66,5 +118,10 @@ class Announcement extends Model
     public function comments(): HasMany
     {
         return $this->hasMany(AnnouncementComment::class);
+    }
+
+    public function poll(): HasOne
+    {
+        return $this->hasOne(AnnouncementPoll::class);
     }
 }

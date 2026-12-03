@@ -9,6 +9,17 @@ use Illuminate\Support\Facades\DB;
 
 trait Likeable
 {
+    /**
+     * Polymorphic rows have no FK to cascade on. No return value: a
+     * non-null return from a `deleting` listener stops the listeners after it.
+     */
+    public static function bootLikeable(): void
+    {
+        static::deleting(function ($model): void {
+            $model->likes()->delete();
+        });
+    }
+
     public function likes(): MorphMany
     {
         return $this->morphMany(AnnouncementLike::class, 'likeable');
