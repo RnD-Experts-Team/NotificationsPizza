@@ -4,10 +4,13 @@ namespace App\Services;
 
 use App\Models\Announcement;
 use App\Models\AnnouncementUserState;
+use App\Models\User;
 use App\Services\Announcement\AnnouncementMediaService;
+use App\Services\Announcement\AnnouncementPollService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use App\Services\NotificationService;
 use App\Jobs\SendBulkNotificationJob;
 
@@ -17,15 +20,28 @@ class AnnouncementService
     public function __construct(
         private readonly NotificationService $notificationService,
         private readonly AnnouncementMediaService $mediaService,
+        private readonly AnnouncementPollService $pollService,
     ) {
     }
+
+    /**
+     * The admin list: every count (likes, comments, views, poll voters), the
+     * settings, mentions and full poll results — whatever the post's own
+     * settings hide from users. Names live in the report endpoint.
+     */
     public function paginateForAdmin(int $perPage = 15, ?int $userId = null): LengthAwarePaginator
     {
         return Announcement::query()
-            ->withCount('likes')
+            ->withCount([
+                'likes',
+                'comments',
+                'userStates as views_count' => fn ($q) => $q->whereNotNull('seen_at'),
+            ])
             ->when($userId !== null, fn ($query) => $query->with(['likes' => function ($q) use ($userId) {
                 $q->where('user_id', $userId);
             }]))
+            ->with(AnnouncementPollService::eagerLoadsFor((int) $userId))
+            ->with('mentionedUsers:id,name')
             ->orderByDesc('is_pinned')
             ->orderByDesc('created_at')
             ->paginate($perPage)
@@ -35,13 +51,13 @@ class AnnouncementService
                     $announcement->makeHidden('likes');
                 }
 
-                return $announcement;
+                return $this->withPoll($announcement, (int) $userId, fullResults: true);
             });
     }
 
-    public function create(array $data): Announcement
+    public function create(array $data, int $userId): Announcement
     {
-        return DB::transaction(function () use ($data) {
+        [$announcement, $mentioned] = DB::transaction(function () use ($data, $userId) {
             $announcement = Announcement::query()->create([
                 'type' => $data['type'] ?? 'general',
                 'title' => $data['title'],
@@ -60,30 +76,27 @@ class AnnouncementService
                 'color_end' => $data['color_end'] ?? null,
             ]);
 
-            dispatch(new SendBulkNotificationJob(
-                channels: ['web'],
-                payload: [
-                    'type' => 'announcement.created',
-                    'title' => $announcement->title,
-                    'body' => $announcement->body,
-                    'action_url' => "/announcements/{$announcement->id}",
-                    'announcement_id' => $announcement->id,
-                    'media_url' => $announcement->media_url,
-                    'media_type' => $announcement->media_type,
-                    'color_start' => $announcement->color_start,
-                    'color_end' => $announcement->color_end,
-                ]
-            ));
+            // Always a row, so the post keeps today's defaults if they change later.
+            $announcement->saveSettings((array) ($data['settings'] ?? []));
 
-            return $announcement;
+            if (!empty($data['poll'])) {
+                $this->pollService->save($announcement, $data['poll']);
+            }
+
+            return [$announcement, $announcement->addMentions((array) ($data['mention_user_ids'] ?? []), $userId)];
         });
+
+        $this->notify($announcement, 'announcement.created');
+        $this->notifyMentioned($announcement, $mentioned, $userId);
+
+        return $this->withPoll($announcement->refresh(), $userId, fullResults: true);
     }
 
-    public function update(Announcement $announcement, array $data): Announcement
+    public function update(Announcement $announcement, array $data, int $userId): Announcement
     {
-        return DB::transaction(function () use ($announcement, $data) {
-            $previousMediaPath = $announcement->media_path;
+        $previousMediaPath = $announcement->media_path;
 
+        $mentioned = DB::transaction(function () use ($announcement, $data, $userId) {
             $announcement->update([
                 'type' => $data['type'] ?? $announcement->type,
                 'title' => $data['title'] ?? $announcement->title,
@@ -102,29 +115,30 @@ class AnnouncementService
                 'color_end' => array_key_exists('color_end', $data) ? $data['color_end'] : $announcement->color_end,
             ]);
 
-            $announcement->refresh();
-
-            if ($previousMediaPath && $previousMediaPath !== $announcement->media_path) {
-                $this->mediaService->deleteByPath($previousMediaPath);
+            if (array_key_exists('settings', $data)) {
+                $announcement->saveSettings((array) $data['settings']);
             }
 
-            dispatch(new SendBulkNotificationJob(
-                channels: ['web'],
-                payload: [
-                    'type' => 'announcement.updated',
-                    'title' => $announcement->title,
-                    'body' => $announcement->body,
-                    'action_url' => "/announcements/{$announcement->id}",
-                    'announcement_id' => $announcement->id,
-                    'media_url' => $announcement->media_url,
-                    'media_type' => $announcement->media_type,
-                    'color_start' => $announcement->color_start,
-                    'color_end' => $announcement->color_end,
-                ]
-            ));
+            if (array_key_exists('poll', $data)) {
+                $this->pollService->save($announcement, $data['poll']);
+            }
 
-            return $announcement;
+            // Sent = the full list for the edited text; left out = unchanged.
+            return array_key_exists('mention_user_ids', $data)
+                ? $announcement->syncMentions((array) $data['mention_user_ids'], $userId)
+                : [];
         });
+
+        $announcement->refresh();
+
+        if ($previousMediaPath && $previousMediaPath !== $announcement->media_path) {
+            $this->mediaService->deleteByPath($previousMediaPath);
+        }
+
+        $this->notify($announcement, 'announcement.updated');
+        $this->notifyMentioned($announcement, $mentioned, $userId);
+
+        return $this->withPoll($announcement, $userId, fullResults: true);
     }
 
 
@@ -137,76 +151,33 @@ class AnnouncementService
         $this->mediaService->deleteByPath($mediaPath);
     }
 
+    public function showForUser(Announcement $announcement, int $userId): Announcement
+    {
+        $announcement->load(AnnouncementPollService::eagerLoadsFor($userId));
+
+        return $this->withPoll($announcement, $userId);
+    }
+
     public function getVisibleForUser(int $userId): Collection
     {
-        $now = now();
-
-        return Announcement::query()
-            ->with([
-                'userStates' => function ($q) use ($userId) {
-                    $q->where('user_id', $userId)
-                        ->whereNotNull('seen_at');
-                }
-            ])
-            ->withCount('likes')
-            ->with(['likes' => function ($q) use ($userId) {
-                $q->where('user_id', $userId);
-            }])
-            ->where('is_active', true)
-            ->where(function ($q) use ($now) {
-                $q->whereNull('starts_at')
-                    ->orWhere('starts_at', '<=', $now);
-            })
-            ->where(function ($q) use ($now) {
-                $q->whereNull('ends_at')
-                    ->orWhere('ends_at', '>=', $now);
-            })
+        return $this->liveForUserQuery($userId)
             ->orderByDesc('is_pinned')
             ->orderByDesc('created_at')
             ->get()
-            ->each(function (Announcement $announcement): void {
-                $announcement->setAttribute('seen', $announcement->userStates->isNotEmpty());
-                $announcement->setAttribute('liked_by_me', $announcement->likes->isNotEmpty());
-                $announcement->makeHidden(['userStates', 'likes']);
-            });
+            ->each(fn (Announcement $announcement) => $this->decorateForUser($announcement, $userId));
     }
 
     public function getUnseenForUser(int $userId): Collection
     {
-        $now = now();
-
-        return Announcement::query()
-            ->with([
-                'userStates' => function ($q) use ($userId) {
-                    $q->where('user_id', $userId)
-                        ->whereNotNull('seen_at');
-                }
-            ])
-            ->withCount('likes')
-            ->with(['likes' => function ($q) use ($userId) {
-                $q->where('user_id', $userId);
-            }])
-            ->where('is_active', true)
-            ->where(function ($q) use ($now) {
-                $q->whereNull('starts_at')
-                    ->orWhere('starts_at', '<=', $now);
-            })
-            ->where(function ($q) use ($now) {
-                $q->whereNull('ends_at')
-                    ->orWhere('ends_at', '>=', $now);
-            })
+        return $this->liveForUserQuery($userId)
             ->whereDoesntHave('userStates', function ($q) use ($userId) {
                 $q->where('user_id', $userId)
                     ->whereNotNull('seen_at');
             })
             ->orderByDesc('is_pinned')
-            ->orderBy('created_at', 'asc') // fix here
+            ->orderBy('created_at', 'asc')
             ->get()
-            ->each(function (Announcement $announcement): void {
-                $announcement->setAttribute('seen', $announcement->userStates->isNotEmpty());
-                $announcement->setAttribute('liked_by_me', $announcement->likes->isNotEmpty());
-                $announcement->makeHidden(['userStates', 'likes']);
-            });
+            ->each(fn (Announcement $announcement) => $this->decorateForUser($announcement, $userId));
     }
 
     public function markSeen(int $userId, int $announcementId): void
@@ -231,5 +202,108 @@ class AnnouncementService
                 $this->markSeen($userId, $id);
             }
         }
+    }
+
+    /** Active posts inside their date window, with what a user list needs. */
+    private function liveForUserQuery(int $userId)
+    {
+        $now = now();
+
+        return Announcement::query()
+            ->with([
+                'userStates' => function ($q) use ($userId) {
+                    $q->where('user_id', $userId)
+                        ->whereNotNull('seen_at');
+                }
+            ])
+            ->withCount('likes')
+            ->with(['likes' => function ($q) use ($userId) {
+                $q->where('user_id', $userId);
+            }])
+            ->with(AnnouncementPollService::eagerLoadsFor($userId))
+            ->with('mentionedUsers:id,name')
+            ->where('is_active', true)
+            ->where(function ($q) use ($now) {
+                $q->whereNull('starts_at')
+                    ->orWhere('starts_at', '<=', $now);
+            })
+            ->where(function ($q) use ($now) {
+                $q->whereNull('ends_at')
+                    ->orWhere('ends_at', '>=', $now);
+            });
+    }
+
+    private function decorateForUser(Announcement $announcement, int $userId): void
+    {
+        $announcement->setAttribute('seen', $announcement->userStates->isNotEmpty());
+        $announcement->setAttribute('liked_by_me', $announcement->likes->isNotEmpty());
+        $announcement->makeHidden(['userStates', 'likes']);
+
+        if (!$announcement->setting('show_likes_count')) {
+            $announcement->makeHidden('likes_count');
+        }
+
+        $this->withPoll($announcement, $userId);
+    }
+
+    /**
+     * Replaces raw relations with what the API returns: the per-user poll
+     * view (or null), and `mentions: [{id, name}]`.
+     */
+    private function withPoll(Announcement $announcement, int $userId, bool $fullResults = false): Announcement
+    {
+        $announcement->exposeMentions();
+
+        $poll = $announcement->relationLoaded('poll') ? $announcement->poll : $announcement->poll()->first();
+
+        $announcement->unsetRelation('poll');
+        $announcement->setAttribute('poll', $poll ? $this->pollService->present($poll, $userId, $fullResults) : null);
+
+        return $announcement;
+    }
+
+    /** Only people newly mentioned in the text; never an empty list (that would mean "everyone"). */
+    private function notifyMentioned(Announcement $announcement, array $userIds, int $authorId): void
+    {
+        if ($userIds === []) {
+            return;
+        }
+
+        $author = User::query()->find($authorId, ['id', 'name']);
+
+        dispatch(new SendBulkNotificationJob(
+            channels: (array) config('services.announcements.mentions.notify_channels', ['web']),
+            payload: [
+                'type' => 'announcement.mention',
+                'title' => ($author?->name ?? 'Someone').' mentioned you in an announcement',
+                'body' => Str::limit((string) $announcement->title, 120),
+                'action_url' => "/announcements/{$announcement->id}",
+                'announcement_id' => $announcement->id,
+                'mentioned_by' => ['id' => $authorId, 'name' => $author?->name],
+            ],
+            userIds: $userIds,
+        ));
+    }
+
+    private function notify(Announcement $announcement, string $type): void
+    {
+        if (!$announcement->setting('notify_enabled')) {
+            return;
+        }
+
+        dispatch(new SendBulkNotificationJob(
+            channels: (array) config('services.announcements.default_notify_channels', ['web']),
+            payload: [
+                'type' => $type,
+                'title' => $announcement->title,
+                'body' => $announcement->body,
+                'action_url' => "/announcements/{$announcement->id}",
+                'announcement_id' => $announcement->id,
+                'media_url' => $announcement->media_url,
+                'media_type' => $announcement->media_type,
+                'color_start' => $announcement->color_start,
+                'color_end' => $announcement->color_end,
+            ]
+        ));
     }
 }

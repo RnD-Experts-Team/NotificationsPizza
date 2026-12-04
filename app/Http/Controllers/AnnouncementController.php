@@ -29,19 +29,19 @@ class AnnouncementController extends Controller
 
     public function store(StoreAnnouncementRequest $request): JsonResponse
     {
-        $announcement = $this->service->create($request->validated());
+        $announcement = $this->service->create($request->validated(), (int) $request->user()->id);
 
         return response()->json($announcement, 201);
     }
 
-    public function show(Announcement $announcement): JsonResponse
+    public function show(Request $request, Announcement $announcement): JsonResponse
     {
-        return response()->json($announcement);
+        return response()->json($this->service->showForUser($announcement, (int) $request->user()->id));
     }
 
     public function update(UpdateAnnouncementRequest $request, Announcement $announcement): JsonResponse
     {
-        $updated = $this->service->update($announcement, $request->validated());
+        $updated = $this->service->update($announcement, $request->validated(), (int) $request->user()->id);
 
         return response()->json($updated);
     }
@@ -87,6 +87,8 @@ class AnnouncementController extends Controller
 
     public function toggleLike(Request $request, Announcement $announcement): JsonResponse
     {
+        abort_unless($announcement->setting('likes_enabled'), 403, 'Likes are turned off for this announcement.');
+
         $userId = (int) $request->user()->id;
 
         return response()->json($announcement->toggleLike($userId));

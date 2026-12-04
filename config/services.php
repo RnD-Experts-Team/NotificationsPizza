@@ -53,6 +53,28 @@ return [
     // limit. Raising it later is just this one env var.
     'announcements' => [
         'max_video_bytes' => (int) env('ANNOUNCEMENTS_MAX_VIDEO_BYTES', 100 * 1024 * 1024),
+        'max_image_kb' => (int) env('ANNOUNCEMENTS_MAX_IMAGE_KB', 10240),
+        'comment_max_length' => (int) env('ANNOUNCEMENTS_COMMENT_MAX_LENGTH', 2000),
+        // Channels a new/updated announcement notifies on (web, mobile).
+        // A post can only turn the notification off (settings.notify_enabled).
+        'default_notify_channels' => array_values(array_filter(array_map('trim', explode(',', (string) env('ANNOUNCEMENTS_NOTIFY_CHANNELS', 'web'))))),
+
+        'poll' => [
+            'max_options' => (int) env('ANNOUNCEMENTS_POLL_MAX_OPTIONS', 10),
+            'option_max_length' => (int) env('ANNOUNCEMENTS_POLL_OPTION_MAX_LENGTH', 200),
+        ],
+
+        'mentions' => [
+            'max_per_comment' => (int) env('ANNOUNCEMENTS_MENTIONS_MAX', 10),
+            // all = anyone can be mentioned; same_store = only users who
+            // share a store with the author (user_store_roles).
+            'scope' => env('ANNOUNCEMENTS_MENTIONS_SCOPE', 'all'),
+            'notify_channels' => array_values(array_filter(array_map('trim', explode(',', (string) env('ANNOUNCEMENTS_MENTIONS_CHANNELS', 'web,mobile'))))),
+        ],
+
+        'reports' => [
+            'per_page' => (int) env('ANNOUNCEMENTS_REPORTS_PER_PAGE', 25),
+        ],
     ],
 
     'auth_server' => [

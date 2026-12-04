@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class AnnouncementComment extends Model
 {
     use Concerns\Likeable;
+    use Concerns\Mentionable;
 
     protected $fillable = [
         'announcement_id',
