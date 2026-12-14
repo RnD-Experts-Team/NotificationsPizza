@@ -3,7 +3,9 @@
 namespace App\Http\Requests\Announcement;
 
 use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementOptions;
+use App\Http\Requests\Announcement\Concerns\ValidatesMediaKind;
 use App\Http\Requests\Announcement\Concerns\ValidatesMentions;
+use App\Rules\MediaPosterPath;
 use App\Rules\MediaUrl;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
@@ -11,6 +13,7 @@ use Illuminate\Foundation\Http\FormRequest;
 class UpdateAnnouncementRequest extends FormRequest
 {
     use ValidatesAnnouncementOptions;
+    use ValidatesMediaKind;
     use ValidatesMentions;
 
     public function authorize(): bool
@@ -29,8 +32,9 @@ class UpdateAnnouncementRequest extends FormRequest
             'is_pinned' => ['sometimes', 'boolean'],
             'starts_at' => ['sometimes', 'nullable', 'date'],
             'ends_at' => ['sometimes', 'nullable', 'date', 'after_or_equal:starts_at'],
-            'media_path' => ['sometimes', 'nullable', 'string', new MediaUrl()],
+            'media_path' => ['sometimes', 'nullable', 'string', 'max:255', new MediaUrl()],
             'media_type' => ['sometimes', 'nullable', 'string', 'in:image,gif,video'],
+            'media_poster_path' => ['sometimes', 'nullable', 'string', 'max:255', new MediaPosterPath()],
             'media_width' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'media_height' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'media_duration_seconds' => ['sometimes', 'nullable', 'integer', 'min:0'],
@@ -44,6 +48,8 @@ class UpdateAnnouncementRequest extends FormRequest
         $validator->after(function (Validator $validator) {
             $this->validatePollChoices($validator);
             $this->validateMentions($validator);
+            $this->validateMediaKind($validator);
+            $this->validatePosterKind($validator, $this->route('announcement')?->media_type);
 
             if ($this->filled('color_end') && !$this->filled('color_start')) {
                 $validator->errors()->add('color_end', 'color_end requires color_start to also be set.');

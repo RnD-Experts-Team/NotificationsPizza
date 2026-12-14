@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Announcement;
 
+use App\Http\Requests\Announcement\Concerns\ValidatesMediaKind;
 use App\Http\Requests\Announcement\Concerns\ValidatesMentions;
 use App\Rules\MediaUrl;
 use Illuminate\Contracts\Validation\Validator;
@@ -9,6 +10,7 @@ use Illuminate\Foundation\Http\FormRequest;
 
 class StoreAnnouncementCommentRequest extends FormRequest
 {
+    use ValidatesMediaKind;
     use ValidatesMentions;
 
     public function authorize(): bool
@@ -20,7 +22,7 @@ class StoreAnnouncementCommentRequest extends FormRequest
     {
         return array_merge([
             'body' => ['nullable', 'string', 'max:'.(int) config('services.announcements.comment_max_length', 2000)],
-            'media_path' => ['nullable', 'string', new MediaUrl()],
+            'media_path' => ['nullable', 'string', 'max:255', new MediaUrl()],
             // No video in comments — the manager only asked for image/GIF here,
             // unlike the announcement itself which also allows video.
             'media_type' => ['nullable', 'string', 'in:image,gif', 'required_with:media_path'],
@@ -35,6 +37,7 @@ class StoreAnnouncementCommentRequest extends FormRequest
             }
 
             $this->validateMentions($validator);
+            $this->validateMediaKind($validator, allowVideo: false);
         });
     }
 }

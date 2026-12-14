@@ -24,6 +24,7 @@ class Announcement extends Model
         'is_pinned',
         'media_path',
         'media_type',
+        'media_poster_path',
         'media_width',
         'media_height',
         'media_duration_seconds',
@@ -47,6 +48,7 @@ class Announcement extends Model
 
     protected $appends = [
         'media_url',
+        'media_poster_url',
     ];
 
     /** Every response and every setting() check needs them. */
@@ -108,6 +110,12 @@ class Announcement extends Model
     public function getMediaUrlAttribute(): ?string
     {
         return app(AnnouncementMediaService::class)->toPublicUrl($this->media_path);
+    }
+
+    /** The video's cover photo (see media_poster_path), null when there is none. */
+    public function getMediaPosterUrlAttribute(): ?string
+    {
+        return app(AnnouncementMediaService::class)->toPublicUrl($this->media_poster_path);
     }
 
     public function userStates(): HasMany

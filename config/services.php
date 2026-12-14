@@ -50,9 +50,13 @@ return [
     // Enforced WHILE chunks are arriving (see AnnouncementVideoChunkUploadService),
     // not only after the final merge, so an oversized upload is rejected and
     // its temp chunks deleted as soon as the running total crosses this
-    // limit. Raising it later is just this one env var.
+    // limit. Raising it later is just this one env var. Default 2 GB.
+    // max_video_chunk_bytes is the largest single chunk this app accepts; the
+    // effective cap is also bounded by PHP's upload_max_filesize/post_max_size
+    // (the init endpoint tells the client the real chunk_size to use).
     'announcements' => [
-        'max_video_bytes' => (int) env('ANNOUNCEMENTS_MAX_VIDEO_BYTES', 100 * 1024 * 1024),
+        'max_video_bytes' => (int) env('ANNOUNCEMENTS_MAX_VIDEO_BYTES', 2 * 1024 ** 3),
+        'max_video_chunk_bytes' => (int) env('ANNOUNCEMENTS_MAX_VIDEO_CHUNK_BYTES', 16 * 1024 * 1024),
         'max_image_kb' => (int) env('ANNOUNCEMENTS_MAX_IMAGE_KB', 10240),
         'comment_max_length' => (int) env('ANNOUNCEMENTS_COMMENT_MAX_LENGTH', 2000),
         // Channels a new/updated announcement notifies on (web, mobile).

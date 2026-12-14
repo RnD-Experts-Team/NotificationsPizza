@@ -2,7 +2,10 @@
 
 namespace App\Services\Announcement;
 
+use App\Models\Announcement;
+use App\Models\AnnouncementComment;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -14,6 +17,8 @@ class AnnouncementMediaService
 {
     private const DISK = 'public';
     private const PREFIX = 'announcements/media';
+    private const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+    private const VIDEO_EXTENSIONS = ['mp4', 'mov', 'webm'];
 
     /**
      * Direct, single-request upload for a self-made image or GIF (small
@@ -26,7 +31,16 @@ class AnnouncementMediaService
      */
     public function uploadImage(UploadedFile $file): array
     {
-        $extension = $file->getClientOriginalExtension() ?: $file->extension();
+        // The extension comes from the file's real content, never from the
+        // client's file name: this folder is served as static files.
+        $extension = strtolower((string) $file->guessExtension());
+
+        if (!in_array($extension, self::IMAGE_EXTENSIONS, true)) {
+            throw ValidationException::withMessages([
+                'media' => 'Unsupported image type.',
+            ]);
+        }
+
         $filename = Str::uuid()->toString().'.'.$extension;
         $relativePath = self::PREFIX.'/'.$filename;
 
@@ -48,6 +62,40 @@ class AnnouncementMediaService
     public function toUrl(string $relativePath): string
     {
         return rtrim((string) config('filesystems.disks.'.self::DISK.'.url'), '/').'/'.ltrim($relativePath, '/');
+    }
+
+    /**
+     * Whether a stored value is a file this service wrote itself:
+     * announcements/media/<uuid>.<ext>. Anything else (another folder, a
+     * made-up name) is never treated as ours — so it is neither accepted as
+     * a new attachment nor ever deleted.
+     */
+    public function isManagedPath(string $value): bool
+    {
+        $extensions = implode('|', array_merge(self::IMAGE_EXTENSIONS, self::VIDEO_EXTENSIONS));
+
+        return (bool) preg_match(
+            '#^'.preg_quote(self::PREFIX, '#').'/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.('.$extensions.')$#i',
+            $value
+        );
+    }
+
+    public function isVideoPath(string $value): bool
+    {
+        return $this->isManagedPath($value)
+            && in_array(strtolower(pathinfo($value, PATHINFO_EXTENSION)), self::VIDEO_EXTENSIONS, true);
+    }
+
+    /** One of our own uploaded pictures (a video cover photo must be one). */
+    public function isImagePath(string $value): bool
+    {
+        return $this->isManagedPath($value)
+            && in_array(strtolower(pathinfo($value, PATHINFO_EXTENSION)), self::IMAGE_EXTENSIONS, true);
+    }
+
+    public function existsOnDisk(string $value): bool
+    {
+        return Storage::disk(self::DISK)->exists($value);
     }
 
     public function isExternal(string $value): bool
@@ -74,14 +122,22 @@ class AnnouncementMediaService
     /**
      * Deletes a previously stored announcement media file given its stored
      * path value. No-ops for an external GIF-provider URL, which this
-     * project never downloads or owns.
+     * project never downloads or owns, for any value that is not one of our
+     * own upload names, and while another announcement or comment still
+     * points at the same file.
      */
     public function deleteByPath(?string $value): void
     {
-        if (!$value || $this->isExternal($value)) {
+        if (!$value || $this->isExternal($value) || !$this->isManagedPath($value)) {
             return;
         }
 
-        Storage::disk(self::DISK)->delete(ltrim($value, '/'));
+        if (Announcement::query()->where('media_path', $value)->exists()
+            || Announcement::query()->where('media_poster_path', $value)->exists()
+            || AnnouncementComment::query()->where('media_path', $value)->exists()) {
+            return;
+        }
+
+        Storage::disk(self::DISK)->delete($value);
     }
 }
