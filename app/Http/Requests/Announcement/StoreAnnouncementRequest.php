@@ -5,6 +5,7 @@ namespace App\Http\Requests\Announcement;
 use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementOptions;
 use App\Http\Requests\Announcement\Concerns\ValidatesMediaKind;
 use App\Http\Requests\Announcement\Concerns\ValidatesMentions;
+use App\Rules\MediaPosterPath;
 use App\Rules\MediaUrl;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
@@ -33,6 +34,7 @@ class StoreAnnouncementRequest extends FormRequest
             'ends_at' => ['nullable', 'date', 'after_or_equal:starts_at'],
             'media_path' => ['nullable', 'string', 'max:255', new MediaUrl()],
             'media_type' => ['nullable', 'string', 'in:image,gif,video'],
+            'media_poster_path' => ['nullable', 'string', 'max:255', new MediaPosterPath()],
             'media_width' => ['nullable', 'integer', 'min:1'],
             'media_height' => ['nullable', 'integer', 'min:1'],
             'media_duration_seconds' => ['nullable', 'integer', 'min:0'],
@@ -52,6 +54,7 @@ class StoreAnnouncementRequest extends FormRequest
             $this->validatePollChoices($validator);
             $this->validateMentions($validator);
             $this->validateMediaKind($validator);
+            $this->validatePosterKind($validator);
 
             if ($this->filled('color_end') && !$this->filled('color_start')) {
                 $validator->errors()->add('color_end', 'color_end requires color_start to also be set.');

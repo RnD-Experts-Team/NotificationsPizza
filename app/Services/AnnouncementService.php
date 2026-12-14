@@ -69,6 +69,8 @@ class AnnouncementService
                 'ends_at' => $data['ends_at'] ?? null,
                 'media_path' => $data['media_path'] ?? null,
                 'media_type' => $data['media_type'] ?? null,
+                // A cover photo belongs to a video only.
+                'media_poster_path' => ($data['media_type'] ?? null) === 'video' ? ($data['media_poster_path'] ?? null) : null,
                 'media_width' => $data['media_width'] ?? null,
                 'media_height' => $data['media_height'] ?? null,
                 'media_duration_seconds' => $data['media_duration_seconds'] ?? null,
@@ -95,9 +97,12 @@ class AnnouncementService
     public function update(Announcement $announcement, array $data, int $userId): Announcement
     {
         $previousMediaPath = $announcement->media_path;
+        $previousPosterPath = $announcement->media_poster_path;
+        $poster = $this->posterAfterUpdate($announcement, $data);
 
-        $mentioned = DB::transaction(function () use ($announcement, $data, $userId) {
+        $mentioned = DB::transaction(function () use ($announcement, $data, $userId, $poster) {
             $announcement->update([
+                'media_poster_path' => $poster,
                 'type' => $data['type'] ?? $announcement->type,
                 'title' => $data['title'] ?? $announcement->title,
                 'body' => $data['body'] ?? $announcement->body,
@@ -135,6 +140,10 @@ class AnnouncementService
             $this->mediaService->deleteByPath($previousMediaPath);
         }
 
+        if ($previousPosterPath && $previousPosterPath !== $announcement->media_poster_path) {
+            $this->mediaService->deleteByPath($previousPosterPath);
+        }
+
         $this->notify($announcement, 'announcement.updated');
         $this->notifyMentioned($announcement, $mentioned, $userId);
 
@@ -145,10 +154,33 @@ class AnnouncementService
     public function delete(Announcement $announcement): void
     {
         $mediaPath = $announcement->media_path;
+        $posterPath = $announcement->media_poster_path;
 
         $announcement->delete();
 
         $this->mediaService->deleteByPath($mediaPath);
+        $this->mediaService->deleteByPath($posterPath);
+    }
+
+    /**
+     * The cover photo after an update: sent = that one (null removes it);
+     * left out = kept, unless the media itself changed — a new video without
+     * a poster must not show the old video's picture, and a non-video has none.
+     */
+    private function posterAfterUpdate(Announcement $announcement, array $data): ?string
+    {
+        $type = array_key_exists('media_type', $data) ? $data['media_type'] : $announcement->media_type;
+        $path = array_key_exists('media_path', $data) ? $data['media_path'] : $announcement->media_path;
+
+        if ($type !== 'video' || !$path) {
+            return null;
+        }
+
+        if (array_key_exists('media_poster_path', $data)) {
+            return $data['media_poster_path'];
+        }
+
+        return $path === $announcement->media_path ? $announcement->media_poster_path : null;
     }
 
     public function showForUser(Announcement $announcement, int $userId): Announcement
@@ -301,6 +333,7 @@ class AnnouncementService
                 'announcement_id' => $announcement->id,
                 'media_url' => $announcement->media_url,
                 'media_type' => $announcement->media_type,
+                'media_poster_url' => $announcement->media_poster_url,
                 'color_start' => $announcement->color_start,
                 'color_end' => $announcement->color_end,
             ]

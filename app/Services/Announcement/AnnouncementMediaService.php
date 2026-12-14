@@ -86,6 +86,13 @@ class AnnouncementMediaService
             && in_array(strtolower(pathinfo($value, PATHINFO_EXTENSION)), self::VIDEO_EXTENSIONS, true);
     }
 
+    /** One of our own uploaded pictures (a video cover photo must be one). */
+    public function isImagePath(string $value): bool
+    {
+        return $this->isManagedPath($value)
+            && in_array(strtolower(pathinfo($value, PATHINFO_EXTENSION)), self::IMAGE_EXTENSIONS, true);
+    }
+
     public function existsOnDisk(string $value): bool
     {
         return Storage::disk(self::DISK)->exists($value);
@@ -126,6 +133,7 @@ class AnnouncementMediaService
         }
 
         if (Announcement::query()->where('media_path', $value)->exists()
+            || Announcement::query()->where('media_poster_path', $value)->exists()
             || AnnouncementComment::query()->where('media_path', $value)->exists()) {
             return;
         }

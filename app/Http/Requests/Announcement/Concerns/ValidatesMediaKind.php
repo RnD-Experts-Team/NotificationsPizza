@@ -36,4 +36,21 @@ trait ValidatesMediaKind
             $validator->errors()->add('media_type', 'This media_path is a video, so media_type must be "video".');
         }
     }
+
+    /**
+     * A cover photo (`media_poster_path`) belongs to a video only. `$currentType`
+     * is the stored media_type on an update (used when the request leaves it out).
+     */
+    protected function validatePosterKind(Validator $validator, ?string $currentType = null): void
+    {
+        if (!$this->filled('media_poster_path') || $validator->errors()->hasAny(['media_poster_path', 'media_type'])) {
+            return;
+        }
+
+        $type = $this->exists('media_type') ? $this->input('media_type') : $currentType;
+
+        if ($type !== 'video') {
+            $validator->errors()->add('media_poster_path', 'A cover photo is only for a video.');
+        }
+    }
 }
