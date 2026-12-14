@@ -20,7 +20,7 @@ class InitAnnouncementVideoUploadRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'total_chunks' => ['required', 'integer', 'min:1'],
+            'total_chunks' => ['required', 'integer', 'min:1', 'max:100000'],
             'total_size' => ['required', 'integer', 'min:1'],
             'original_filename' => ['required', 'string', 'max:255'],
         ];

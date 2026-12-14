@@ -33,7 +33,7 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
         // by the frontend — see AnnouncementVideoChunkUploadService.
         Route::post('/video/uploads', [AnnouncementMediaController::class, 'initVideoUpload']);
         Route::post('/video/uploads/{uploadUuid}/chunks/{chunkIndex}', [AnnouncementMediaController::class, 'uploadVideoChunk'])
-            ->whereUuid('uploadUuid')->whereNumber('chunkIndex');
+            ->whereUuid('uploadUuid')->where('chunkIndex', '[0-9]{1,6}');
         Route::delete('/video/uploads/{uploadUuid}', [AnnouncementMediaController::class, 'revertVideoChunk'])
             ->whereUuid('uploadUuid');
     });

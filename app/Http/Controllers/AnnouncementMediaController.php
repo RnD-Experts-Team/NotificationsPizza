@@ -61,6 +61,7 @@ class AnnouncementMediaController extends Controller
                 $data['total_chunks'],
                 $data['total_size'],
                 $data['original_filename'],
+                (int) $request->user()->id,
             ),
             201
         );
@@ -74,6 +75,7 @@ class AnnouncementMediaController extends Controller
             $request->file('chunk'),
             $uploadUuid,
             $chunkIndex,
+            (int) $request->user()->id,
             $data['width'] ?? null,
             $data['height'] ?? null,
             $data['duration_seconds'] ?? null,
@@ -82,9 +84,9 @@ class AnnouncementMediaController extends Controller
         return response()->json($result, $result['status'] === 'complete' ? 201 : 202);
     }
 
-    public function revertVideoChunk(string $uploadUuid): JsonResponse
+    public function revertVideoChunk(Request $request, string $uploadUuid): JsonResponse
     {
-        $this->videoChunkUploadService->revert($uploadUuid);
+        $this->videoChunkUploadService->revert($uploadUuid, (int) $request->user()->id);
 
         return response()->json(['message' => 'Upload reverted.']);
     }

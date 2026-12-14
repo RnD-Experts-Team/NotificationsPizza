@@ -116,7 +116,7 @@ class AnnouncementMediaRevisionTest extends TestCase
     {
         $init = $this->postJson('/api/announcements/media/video/uploads', [
             'total_chunks' => 1,
-            'total_size' => 10,
+            'total_size' => 16,
             'original_filename' => 'promo.mp4',
         ], $this->headers())->assertCreated();
 
@@ -131,7 +131,7 @@ class AnnouncementMediaRevisionTest extends TestCase
         ], $this->headers())->assertUnprocessable();
 
         $result = $this->postJson("/api/announcements/media/video/uploads/{$uploadUuid}/chunks/0", [
-            'chunk' => $this->realSizedChunk('abcdefghij'),
+            'chunk' => $this->realSizedChunk("\x00\x00\x00\x10ftypmp42abcd"),
             'width' => 1280,
             'height' => 720,
             'duration_seconds' => 42,

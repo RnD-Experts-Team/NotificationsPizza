@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Announcement;
 
+use App\Services\Announcement\AnnouncementVideoChunkUploadService;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
@@ -21,7 +22,8 @@ class AnnouncementVideoChunkUploadRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'chunk' => ['required', 'file'],
+            // Capped at what PHP will accept too (the `chunk_size` init returned).
+            'chunk' => ['required', 'file', 'max:'.intdiv(AnnouncementVideoChunkUploadService::maxChunkBytes(), 1024)],
             'width' => ['nullable', 'integer', 'min:1'],
             'height' => ['nullable', 'integer', 'min:1'],
             'duration_seconds' => ['nullable', 'integer', 'min:0'],
