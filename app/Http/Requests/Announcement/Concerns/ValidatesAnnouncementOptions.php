@@ -20,6 +20,7 @@ trait ValidatesAnnouncementOptions
             'settings.mentions_enabled' => ['sometimes', 'boolean'],
             'settings.show_likes_count' => ['sometimes', 'boolean'],
             'settings.notify_enabled' => ['sometimes', 'boolean'],
+            'settings.require_reading' => ['sometimes', 'boolean'],
         ];
     }
 

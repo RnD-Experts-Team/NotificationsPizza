@@ -54,6 +54,7 @@ class Announcement extends Model
     /** Every response and every setting() check needs them. */
     protected $with = [
         'settings',
+        'attachments',
     ];
 
     /**
@@ -121,6 +122,12 @@ class Announcement extends Model
     public function userStates(): HasMany
     {
         return $this->hasMany(AnnouncementUserState::class);
+    }
+
+    /** In display order. */
+    public function attachments(): HasMany
+    {
+        return $this->hasMany(AnnouncementAttachment::class)->orderBy('position')->orderBy('id');
     }
 
     public function comments(): HasMany
