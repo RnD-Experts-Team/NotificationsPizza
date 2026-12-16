@@ -39,6 +39,7 @@ class AnnouncementSettingsTest extends TestCase
                 'mentions_enabled' => true,
                 'show_likes_count' => true,
                 'notify_enabled' => true,
+                'require_reading' => true,
             ]);
 
         $this->assertSame(1, AnnouncementSetting::count());
@@ -95,6 +96,35 @@ class AnnouncementSettingsTest extends TestCase
             ->assertJsonPath('settings.mentions_enabled', true);
 
         $this->assertSame(1, AnnouncementSetting::count());
+    }
+
+    public function test_reading_is_required_by_default_and_can_be_turned_off_on_create(): void
+    {
+        $this->postJson('/api/announcements', ['title' => 'A', 'body' => 'B'], $this->headers())
+            ->assertCreated()->assertJsonPath('settings.require_reading', true);
+
+        $this->postJson('/api/announcements', [
+            'title' => 'A', 'body' => 'B', 'settings' => ['require_reading' => false],
+        ], $this->headers())->assertCreated()->assertJsonPath('settings.require_reading', false);
+    }
+
+    public function test_reading_can_be_turned_off_and_on_again_on_update(): void
+    {
+        $announcement = $this->makePost();
+
+        $this->putJson("/api/announcements/{$announcement->id}", ['settings' => ['require_reading' => false]], $this->headers())
+            ->assertOk()->assertJsonPath('settings.require_reading', false);
+        $this->getJson('/api/announcements/visible', $this->headers())->assertOk()->assertJsonPath('0.settings.require_reading', false);
+
+        $this->putJson("/api/announcements/{$announcement->id}", ['settings' => ['require_reading' => true]], $this->headers())
+            ->assertOk()->assertJsonPath('settings.require_reading', true);
+    }
+
+    public function test_a_post_without_a_settings_row_requires_reading(): void
+    {
+        $announcement = Announcement::create(['title' => 'Old', 'body' => 'B']);
+
+        $this->assertTrue($announcement->setting('require_reading'));
     }
 
     public function test_unknown_setting_keys_are_ignored(): void

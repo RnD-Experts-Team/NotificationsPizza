@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Requests\Announcement\AnnouncementGifSearchRequest;
 use App\Http\Requests\Announcement\AnnouncementVideoChunkUploadRequest;
 use App\Http\Requests\Announcement\InitAnnouncementVideoUploadRequest;
+use App\Http\Requests\Announcement\UploadAnnouncementDocumentRequest;
 use App\Http\Requests\Announcement\UploadAnnouncementImageRequest;
 use App\Services\Announcement\AnnouncementMediaService;
 use App\Services\Announcement\AnnouncementVideoChunkUploadService;
@@ -25,6 +26,14 @@ class AnnouncementMediaController extends Controller
     {
         return response()->json(
             $this->mediaService->uploadImage($request->file('media')),
+            201
+        );
+    }
+
+    public function uploadDocument(UploadAnnouncementDocumentRequest $request): JsonResponse
+    {
+        return response()->json(
+            $this->mediaService->uploadDocument($request->file('file')),
             201
         );
     }

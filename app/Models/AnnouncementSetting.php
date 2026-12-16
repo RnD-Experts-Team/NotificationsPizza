@@ -14,6 +14,10 @@ class AnnouncementSetting extends Model
         'mentions_enabled' => true,
         'show_likes_count' => true,
         'notify_enabled' => true,
+        // true = the frontends keep "Got it" locked until the post's reading rules are
+        // met (scroll, video, poll vote, required file downloads); false = "Got it"
+        // works at once. A client gate: the backend only stores and returns it.
+        'require_reading' => true,
     ];
 
     protected $fillable = [
@@ -23,6 +27,7 @@ class AnnouncementSetting extends Model
         'mentions_enabled',
         'show_likes_count',
         'notify_enabled',
+        'require_reading',
     ];
 
     protected $casts = [
@@ -31,6 +36,7 @@ class AnnouncementSetting extends Model
         'mentions_enabled' => 'boolean',
         'show_likes_count' => 'boolean',
         'notify_enabled' => 'boolean',
+        'require_reading' => 'boolean',
     ];
 
     protected $hidden = ['id', 'announcement_id', 'created_at', 'updated_at'];

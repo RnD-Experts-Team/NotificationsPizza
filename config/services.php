@@ -58,6 +58,7 @@ return [
         'max_video_bytes' => (int) env('ANNOUNCEMENTS_MAX_VIDEO_BYTES', 2 * 1024 ** 3),
         'max_video_chunk_bytes' => (int) env('ANNOUNCEMENTS_MAX_VIDEO_CHUNK_BYTES', 16 * 1024 * 1024),
         'max_image_kb' => (int) env('ANNOUNCEMENTS_MAX_IMAGE_KB', 10240),
+        'max_document_kb' => (int) env('ANNOUNCEMENTS_MAX_DOCUMENT_KB', 25600),
         'comment_max_length' => (int) env('ANNOUNCEMENTS_COMMENT_MAX_LENGTH', 2000),
         // Channels a new/updated announcement notifies on (web, mobile).
         // A post can only turn the notification off (settings.notify_enabled).

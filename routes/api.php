@@ -27,6 +27,7 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     // below — see docs/IMPLEMENTATION_TASKS_ANNOUNCEMENTS_MEDIA.md Phase 3-5.
     Route::prefix('media')->group(function () {
         Route::post('/image', [AnnouncementMediaController::class, 'uploadImage']);
+        Route::post('/document', [AnnouncementMediaController::class, 'uploadDocument']);
         Route::get('/gifs/trending', [AnnouncementMediaController::class, 'gifsTrending'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
         Route::get('/gifs/search', [AnnouncementMediaController::class, 'gifsSearch'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
         // The upload uuid is backend-issued by initVideoUpload, never sent

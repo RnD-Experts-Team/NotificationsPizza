@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Announcement;
 
+use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementAttachments;
 use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementOptions;
 use App\Http\Requests\Announcement\Concerns\ValidatesMediaKind;
 use App\Http\Requests\Announcement\Concerns\ValidatesMentions;
@@ -12,6 +13,7 @@ use Illuminate\Foundation\Http\FormRequest;
 
 class StoreAnnouncementRequest extends FormRequest
 {
+    use ValidatesAnnouncementAttachments;
     use ValidatesAnnouncementOptions;
     use ValidatesMediaKind;
     use ValidatesMentions;
@@ -40,7 +42,7 @@ class StoreAnnouncementRequest extends FormRequest
             'media_duration_seconds' => ['nullable', 'integer', 'min:0'],
             'color_start' => ['nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'color_end' => ['nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
-        ], $this->settingsRules(), $this->pollRules(optionsRequired: true), $this->mentionRules());
+        ], $this->settingsRules(), $this->attachmentRules(null), $this->pollRules(optionsRequired: true), $this->mentionRules());
     }
 
     /**

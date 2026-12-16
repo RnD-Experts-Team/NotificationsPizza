@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Announcement;
 
+use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementAttachments;
 use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementOptions;
 use App\Http\Requests\Announcement\Concerns\ValidatesMediaKind;
 use App\Http\Requests\Announcement\Concerns\ValidatesMentions;
@@ -12,6 +13,7 @@ use Illuminate\Foundation\Http\FormRequest;
 
 class UpdateAnnouncementRequest extends FormRequest
 {
+    use ValidatesAnnouncementAttachments;
     use ValidatesAnnouncementOptions;
     use ValidatesMediaKind;
     use ValidatesMentions;
@@ -40,7 +42,7 @@ class UpdateAnnouncementRequest extends FormRequest
             'media_duration_seconds' => ['sometimes', 'nullable', 'integer', 'min:0'],
             'color_start' => ['sometimes', 'nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'color_end' => ['sometimes', 'nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
-        ], $this->settingsRules(), $this->pollRules(optionsRequired: false), $this->mentionRules());
+        ], $this->settingsRules(), $this->attachmentRules($this->route('announcement')?->id), $this->pollRules(optionsRequired: false), $this->mentionRules());
     }
 
     public function withValidator(Validator $validator): void

@@ -81,6 +81,8 @@ class AnnouncementService
             // Always a row, so the post keeps today's defaults if they change later.
             $announcement->saveSettings((array) ($data['settings'] ?? []));
 
+            $this->syncAttachments($announcement, (array) ($data['attachments'] ?? []));
+
             if (!empty($data['poll'])) {
                 $this->pollService->save($announcement, $data['poll']);
             }
@@ -91,7 +93,7 @@ class AnnouncementService
         $this->notify($announcement, 'announcement.created');
         $this->notifyMentioned($announcement, $mentioned, $userId);
 
-        return $this->withPoll($announcement->refresh(), $userId, fullResults: true);
+        return $this->withPoll($announcement->refresh()->loadMissing('attachments'), $userId, fullResults: true);
     }
 
     public function update(Announcement $announcement, array $data, int $userId): Announcement
@@ -100,7 +102,9 @@ class AnnouncementService
         $previousPosterPath = $announcement->media_poster_path;
         $poster = $this->posterAfterUpdate($announcement, $data);
 
-        $mentioned = DB::transaction(function () use ($announcement, $data, $userId, $poster) {
+        $removedAttachmentPaths = [];
+
+        $mentioned = DB::transaction(function () use ($announcement, $data, $userId, $poster, &$removedAttachmentPaths) {
             $announcement->update([
                 'media_poster_path' => $poster,
                 'type' => $data['type'] ?? $announcement->type,
@@ -128,6 +132,10 @@ class AnnouncementService
                 $this->pollService->save($announcement, $data['poll']);
             }
 
+            if (array_key_exists('attachments', $data)) {
+                $removedAttachmentPaths = $this->syncAttachments($announcement, $data['attachments']);
+            }
+
             // Sent = the full list for the edited text; left out = unchanged.
             return array_key_exists('mention_user_ids', $data)
                 ? $announcement->syncMentions((array) $data['mention_user_ids'], $userId)
@@ -144,6 +152,10 @@ class AnnouncementService
             $this->mediaService->deleteByPath($previousPosterPath);
         }
 
+        foreach ($removedAttachmentPaths as $path) {
+            $this->mediaService->deleteDocument($path);
+        }
+
         $this->notify($announcement, 'announcement.updated');
         $this->notifyMentioned($announcement, $mentioned, $userId);
 
@@ -155,11 +167,55 @@ class AnnouncementService
     {
         $mediaPath = $announcement->media_path;
         $posterPath = $announcement->media_poster_path;
+        $documentPaths = $announcement->attachments->pluck('path');
 
         $announcement->delete();
 
         $this->mediaService->deleteByPath($mediaPath);
         $this->mediaService->deleteByPath($posterPath);
+
+        foreach ($documentPaths as $path) {
+            $this->mediaService->deleteDocument($path);
+        }
+    }
+
+    /**
+     * Makes the post's attachments exactly `$items`, in that order: an item
+     * with an `id` keeps that attachment, one with a `path` adds a new one.
+     * mime_type and size_bytes come from the stored file, never the client.
+     * Returns the files of the attachments dropped from the list, for the
+     * caller to delete once the transaction has committed.
+     *
+     * @return array<int, string>
+     */
+    private function syncAttachments(Announcement $announcement, array $items): array
+    {
+        $existing = $announcement->attachments()->get()->keyBy('id');
+        $kept = [];
+
+        foreach (array_values($items) as $position => $item) {
+            $values = [
+                'download_required' => (bool) ($item['download_required'] ?? false),
+                'position' => $position,
+            ];
+
+            if (isset($item['id'])) {
+                $attachment = $existing[(int) $item['id']];
+                $attachment->update($values);
+            } else {
+                $attachment = $announcement->attachments()->create($values + [
+                    'path' => $item['path'],
+                    'name' => $item['name'],
+                ] + $this->mediaService->documentInfo($item['path']));
+            }
+
+            $kept[] = $attachment->id;
+        }
+
+        $removed = $existing->except($kept);
+        $announcement->attachments()->whereIn('id', $removed->modelKeys())->delete();
+
+        return $removed->pluck('path')->all();
     }
 
     /**
