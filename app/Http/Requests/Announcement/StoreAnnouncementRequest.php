@@ -6,6 +6,7 @@ use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementAttachments;
 use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementOptions;
 use App\Http\Requests\Announcement\Concerns\ValidatesMediaKind;
 use App\Http\Requests\Announcement\Concerns\ValidatesMentions;
+use App\Models\Announcement;
 use App\Rules\MediaPosterPath;
 use App\Rules\MediaUrl;
 use Illuminate\Contracts\Validation\Validator;
@@ -30,6 +31,9 @@ class StoreAnnouncementRequest extends FormRequest
             'title' => ['required', 'string', 'max:255'],
             'body' => ['required', 'string'],
             'version' => ['nullable', 'string', 'max:50'],
+            // A button: a path inside the app (not //host or /\host) or an https link.
+            'action_label' => ['nullable', 'string', 'max:80'],
+            'action_url' => ['nullable', 'string', 'max:500', 'regex:'.Announcement::ACTION_URL_REGEX],
             'is_active' => ['nullable', 'boolean'],
             'is_pinned' => ['nullable', 'boolean'],
             'starts_at' => ['nullable', 'date'],

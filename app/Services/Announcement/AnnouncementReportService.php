@@ -138,7 +138,7 @@ class AnnouncementReportService
 
     private function summary(Announcement $announcement, array $filters): array
     {
-        $audience = $this->audience($filters)->count();
+        $audience = $this->audience($announcement, $filters)->count();
         $views = $this->scoped($announcement->userStates()->whereNotNull('seen_at'), $filters, 'seen_at')->count();
         $comments = fn () => $this->scoped($announcement->comments(), $filters, 'created_at');
         $poll = $announcement->poll;
@@ -163,7 +163,7 @@ class AnnouncementReportService
     private function viewers(Announcement $announcement, string $status, array $filters)
     {
         if ($status === 'unseen') {
-            return $this->audience($filters)
+            return $this->audience($announcement, $filters)
                 ->whereNotIn('id', AnnouncementUserState::query()
                     ->where('announcement_id', $announcement->id)
                     ->whereNotNull('seen_at')
@@ -235,7 +235,7 @@ class AnnouncementReportService
         }
 
         $voters = $this->scoped($poll->votes(), $filters, 'created_at')->distinct()->count('user_id');
-        $audience = $this->audience($filters)->count();
+        $audience = $this->audience($announcement, $filters)->count();
 
         return [
             'id' => $poll->id,
@@ -269,7 +269,7 @@ class AnnouncementReportService
         $poll = $announcement->poll;
 
         if ($status === 'not_voted') {
-            return $this->audience($filters)
+            return $this->audience($announcement, $filters)
                 ->whereNotIn('id', AnnouncementPollVote::query()->where('poll_id', $poll->id)->select('user_id'))
                 ->select('id', 'name', 'email')
                 ->orderBy('name')
@@ -291,8 +291,17 @@ class AnnouncementReportService
             ->orderBy('v.id');
     }
 
+    /** Who the post was for: its current recipients if targeted, else everyone; narrowed to filters.store_id. */
+    private function audience(Announcement $announcement, array $filters)
+    {
+        return $this->storeUsers($filters)->when(
+            $announcement->targeted,
+            fn ($q) => $q->whereIn('users.id', $announcement->currentRecipients()->select('user_id')),
+        );
+    }
+
     /** Everyone, or only the users of filters.store_id. */
-    private function audience(array $filters)
+    private function storeUsers(array $filters)
     {
         $storeId = $filters['store_id'] ?? null;
 
@@ -304,6 +313,6 @@ class AnnouncementReportService
         return $query
             ->when($filters['from'] ?? null, fn ($q, $from) => $q->where($dateColumn, '>=', Carbon::parse($from)->startOfDay()))
             ->when($filters['to'] ?? null, fn ($q, $to) => $q->where($dateColumn, '<=', Carbon::parse($to)->endOfDay()))
-            ->when($filters['store_id'] ?? null, fn ($q) => $q->whereIn($userColumn, $this->audience($filters)->select('users.id')));
+            ->when($filters['store_id'] ?? null, fn ($q) => $q->whereIn($userColumn, $this->storeUsers($filters)->select('users.id')));
     }
 }

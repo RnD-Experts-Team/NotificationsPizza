@@ -19,6 +19,7 @@ class AnnouncementPollController extends Controller
     public function vote(VoteAnnouncementPollRequest $request, Announcement $announcement): JsonResponse
     {
         $userId = (int) $request->user()->id;
+        abort_unless($announcement->isVisibleTo($userId), 404);
         $poll = $announcement->poll;
 
         $this->service->vote($poll, $userId, $request->validated()['option_ids']);
@@ -28,10 +29,11 @@ class AnnouncementPollController extends Controller
 
     public function retract(Request $request, Announcement $announcement): JsonResponse
     {
+        $userId = (int) $request->user()->id;
+        abort_unless($announcement->isVisibleTo($userId), 404);
         $poll = $announcement->poll;
         abort_unless($poll, 404, 'This announcement has no poll.');
 
-        $userId = (int) $request->user()->id;
         $this->service->retract($poll, $userId);
 
         return response()->json($this->service->present($poll->fresh(), $userId));
@@ -44,10 +46,11 @@ class AnnouncementPollController extends Controller
      */
     public function voters(Request $request, Announcement $announcement): JsonResponse
     {
+        $userId = (int) $request->user()->id;
+        abort_unless($announcement->isVisibleTo($userId), 404);
         $poll = $announcement->poll;
         abort_unless($poll, 404, 'This announcement has no poll.');
 
-        $userId = (int) $request->user()->id;
         $hasVoted = $poll->votes()->where('user_id', $userId)->exists();
 
         abort_unless($poll->show_voters && $poll->canSeeResults($hasVoted), 403, 'Voter names are not visible for this poll.');
