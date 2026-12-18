@@ -3,12 +3,16 @@
 namespace App\Models;
 
 use App\Services\Announcement\AnnouncementMediaService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Announcement extends Model
 {
+    /** An action_url is an in-app path (not `//host` or `/\host`) or an https link. */
+    public const ACTION_URL_REGEX = '#^(/(?![/\\\\])|https://)#';
+
     use Concerns\Likeable;
     use Concerns\Mentionable;
 
@@ -22,6 +26,12 @@ class Announcement extends Model
         'starts_at',
         'ends_at',
         'is_pinned',
+        'targeted',
+        'action_label',
+        'action_url',
+        'source',
+        'source_ref',
+        'source_version',
         'media_path',
         'media_type',
         'media_poster_path',
@@ -35,6 +45,7 @@ class Announcement extends Model
     protected $casts = [
         'is_active' => 'boolean',
         'is_pinned' => 'boolean',
+        'targeted' => 'boolean',
         'starts_at' => 'datetime',
         'ends_at' => 'datetime',
         'media_width' => 'integer',
@@ -44,6 +55,9 @@ class Announcement extends Model
 
     protected $hidden = [
         'media_path',
+        'source',
+        'source_ref',
+        'source_version',
     ];
 
     protected $appends = [
@@ -117,6 +131,30 @@ class Announcement extends Model
     public function getMediaPosterUrlAttribute(): ?string
     {
         return app(AnnouncementMediaService::class)->toPublicUrl($this->media_poster_path);
+    }
+
+    /** Every recipient row, removed ones (tombstones) included. */
+    public function recipients(): HasMany
+    {
+        return $this->hasMany(AnnouncementRecipient::class);
+    }
+
+    /** Who a targeted announcement is for right now. */
+    public function currentRecipients(): HasMany
+    {
+        return $this->recipients()->whereNull('removed_at');
+    }
+
+    /** Everyone sees an untargeted post; a targeted one only its recipients. */
+    public function scopeVisibleTo(Builder $query, int $userId): Builder
+    {
+        return $query->where(fn (Builder $q) => $q->where('targeted', false)
+            ->orWhereHas('currentRecipients', fn (Builder $r) => $r->where('user_id', $userId)));
+    }
+
+    public function isVisibleTo(int $userId): bool
+    {
+        return !$this->targeted || $this->currentRecipients()->where('user_id', $userId)->exists();
     }
 
     public function userStates(): HasMany

@@ -2,6 +2,8 @@
 
 namespace App\Services\EventConsume;
 
+use App\Services\EventConsume\Handlers\AnnouncementRemoveRecipientsHandler;
+use App\Services\EventConsume\Handlers\AnnouncementUpsertHandler;
 use App\Services\EventConsume\Handlers\BroadcastSendHandler;
 use App\Services\EventConsume\Handlers\EmailSendHandler;
 use App\Services\EventConsume\Handlers\NotificationSendHandler;
@@ -64,6 +66,10 @@ class EventRouter
             // COMMUNICATION — role/store targeted (resolves recipients from user_store_roles)
             "{$notificationsPrefix}.notification.role.send" => RoleNotificationSendHandler::class,
             "{$notificationsPrefix}.email.role.send" => RoleEmailSendHandler::class,
+
+            // ANNOUNCEMENTS - targeted, created by other services (e.g. a course assignment)
+            "{$notificationsPrefix}.announcement.upsert" => AnnouncementUpsertHandler::class,
+            "{$notificationsPrefix}.announcement.recipients.remove" => AnnouncementRemoveRecipientsHandler::class,
         ];
     }
     public function getResolvedMap(): array

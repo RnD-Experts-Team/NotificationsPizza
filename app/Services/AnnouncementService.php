@@ -10,6 +10,7 @@ use App\Services\Announcement\AnnouncementPollService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use App\Services\NotificationService;
 use App\Jobs\SendBulkNotificationJob;
@@ -63,6 +64,8 @@ class AnnouncementService
                 'title' => $data['title'],
                 'body' => $data['body'],
                 'version' => $data['version'] ?? null,
+                'action_label' => $data['action_label'] ?? null,
+                'action_url' => $data['action_url'] ?? null,
                 'is_active' => $data['is_active'] ?? true,
                 'is_pinned' => $data['is_pinned'] ?? false,
                 'starts_at' => $data['starts_at'] ?? null,
@@ -111,6 +114,8 @@ class AnnouncementService
                 'title' => $data['title'] ?? $announcement->title,
                 'body' => $data['body'] ?? $announcement->body,
                 'version' => array_key_exists('version', $data) ? $data['version'] : $announcement->version,
+                'action_label' => array_key_exists('action_label', $data) ? $data['action_label'] : $announcement->action_label,
+                'action_url' => array_key_exists('action_url', $data) ? $data['action_url'] : $announcement->action_url,
                 'is_active' => $data['is_active'] ?? $announcement->is_active,
                 'is_pinned' => $data['is_pinned'] ?? $announcement->is_pinned,
                 'starts_at' => array_key_exists('starts_at', $data) ? $data['starts_at'] : $announcement->starts_at,
@@ -239,6 +244,106 @@ class AnnouncementService
         return $path === $announcement->media_path ? $announcement->media_poster_path : null;
     }
 
+    /**
+     * Creates or updates the one announcement for (source, source_ref) and adds
+     * `users` to its recipients. Events can arrive out of order, so everything is
+     * versioned (`version`, ms since epoch): an older upsert never overwrites the
+     * announcement's fields, and never re-adds someone a newer event removed.
+     * Recipient ids are stored even before the user is synced locally (they see it
+     * once they are); only users that exist locally, and are newly (re)added, get the
+     * bell, and only when `notify`. An upsert with no users for an announcement that does
+     * not exist yet is a refresh of something never announced: nothing is created.
+     * Runs inside the event consumer's transaction.
+     *
+     * @param array{source:string,source_ref:string,version:int,notify?:bool,type?:?string,title:string,body?:?string,action_label?:?string,action_url?:?string,is_active?:bool,users:array<int,int>} $data
+     */
+    public function upsertTargeted(array $data): void
+    {
+        $version = $data['version'];
+
+        $announcement = Announcement::query()->firstOrNew(
+            ['source' => $data['source'], 'source_ref' => $data['source_ref']],
+            ['targeted' => true],
+        );
+
+        if (!$announcement->exists && $data['users'] === []) {
+            return;
+        }
+
+        if ($announcement->source_version === null || $version >= $announcement->source_version) {
+            $announcement->fill([
+                'type' => $data['type'] ?? 'general',
+                'title' => $data['title'],
+                'body' => $data['body'] ?? '',
+                'action_label' => $data['action_label'] ?? null,
+                'action_url' => $data['action_url'] ?? null,
+                'is_active' => $data['is_active'] ?? true,
+                'source_version' => $version,
+            ])->save();
+        }
+
+        $added = $this->applyRecipientVersion($announcement, $data['users'], $version, removed: false);
+
+        if ($added === [] || !($data['notify'] ?? true)) {
+            return;
+        }
+
+        $local = User::query()->whereIn('id', $added)->pluck('id')->all();
+
+        if ($missing = array_diff($added, $local)) {
+            Log::warning('Announcement recipients not synced yet, no bell sent', ['announcement_id' => $announcement->id, 'user_ids' => array_values($missing)]);
+        }
+
+        if ($local !== []) {
+            $this->notify($announcement->refresh(), 'announcement.created', array_values($local));
+        }
+    }
+
+    /**
+     * Marks `userIds` removed (a tombstone, so an older upsert arriving later cannot
+     * re-add them). An unknown announcement is a no-op: its tombstones would be lost,
+     * an accepted edge case since an assignment is always published before its removal.
+     */
+    public function removeTargetedRecipients(string $source, string $sourceRef, array $userIds, int $version): void
+    {
+        $announcement = Announcement::query()->where(['source' => $source, 'source_ref' => $sourceRef])->first();
+
+        if ($announcement) {
+            $this->applyRecipientVersion($announcement, $userIds, $version, removed: true);
+        }
+    }
+
+    /**
+     * Sets each user's recipient row to (removed, version) unless a newer event already
+     * decided; returns the ids that went from not-a-current-recipient to current.
+     *
+     * @param array<int, int> $userIds
+     * @return array<int, int>
+     */
+    private function applyRecipientVersion(Announcement $announcement, array $userIds, int $version, bool $removed): array
+    {
+        $rows = $announcement->recipients()->whereIn('user_id', $userIds)->get()->keyBy('user_id');
+        $added = [];
+
+        foreach ($userIds as $userId) {
+            $row = $rows->get($userId);
+
+            if ($row && $row->version > $version) {
+                continue;
+            }
+
+            if (!$removed && (!$row || $row->removed_at !== null)) {
+                $added[] = $userId;
+            }
+
+            $attributes = ['version' => $version, 'removed_at' => $removed ? ($row?->removed_at ?? now()) : null];
+
+            $row ? $row->update($attributes) : $announcement->recipients()->create($attributes + ['user_id' => $userId]);
+        }
+
+        return $added;
+    }
+
     public function showForUser(Announcement $announcement, int $userId): Announcement
     {
         $announcement->load(AnnouncementPollService::eagerLoadsFor($userId));
@@ -283,6 +388,11 @@ class AnnouncementService
 
     public function markManySeen(int $userId, array $announcementIds): void
     {
+        $ids = array_unique(array_map('intval', $announcementIds));
+
+        // A post this user may not see does not exist for them.
+        abort_unless(Announcement::query()->visibleTo($userId)->whereIn('id', $ids)->count() === count($ids), 404);
+
         foreach ($announcementIds as $announcementId) {
             $id = is_numeric($announcementId) ? (int) $announcementId : 0;
 
@@ -310,6 +420,7 @@ class AnnouncementService
             }])
             ->with(AnnouncementPollService::eagerLoadsFor($userId))
             ->with('mentionedUsers:id,name')
+            ->visibleTo($userId)
             ->where('is_active', true)
             ->where(function ($q) use ($now) {
                 $q->whereNull('starts_at')
@@ -373,10 +484,19 @@ class AnnouncementService
         ));
     }
 
-    private function notify(Announcement $announcement, string $type): void
+    /** `$userIds` null = everyone, or the recipients of a targeted post; never everyone for a targeted one. */
+    private function notify(Announcement $announcement, string $type, ?array $userIds = null): void
     {
         if (!$announcement->setting('notify_enabled')) {
             return;
+        }
+
+        if ($announcement->targeted) {
+            $userIds ??= $announcement->currentRecipients()->pluck('user_id')->all();
+
+            if ($userIds === []) {
+                return;
+            }
         }
 
         dispatch(new SendBulkNotificationJob(
@@ -392,7 +512,8 @@ class AnnouncementService
                 'media_poster_url' => $announcement->media_poster_url,
                 'color_start' => $announcement->color_start,
                 'color_end' => $announcement->color_end,
-            ]
-        ));
+            ],
+            userIds: $userIds,
+        ))->afterCommit();
     }
 }

@@ -69,6 +69,11 @@ class AnnouncementCommentService
 
         $comment->load(['user:id,name', 'mentionedUsers:id,name']);
 
+        // On a targeted announcement a mention only reaches people who can see it.
+        if ($announcement->targeted) {
+            $mentioned = array_values(array_intersect($mentioned, $announcement->currentRecipients()->pluck('user_id')->all()));
+        }
+
         // Never dispatch with an empty list: SendBulkNotificationJob treats
         // "no user ids" as "every user".
         if ($mentioned !== []) {
