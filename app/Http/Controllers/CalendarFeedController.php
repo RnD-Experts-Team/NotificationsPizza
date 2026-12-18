@@ -54,6 +54,7 @@ class CalendarFeedController extends Controller
         // then it counts from when it was created), and ends after it begins
         // (or never ends).
         $events = Announcement::query()
+            ->visibleTo((int) $request->user()->id)
             ->where('is_active', true)
             ->whereRaw('COALESCE(starts_at, created_at) <= ?', [$to])
             ->where(fn ($q) => $q->whereNull('ends_at')->orWhere('ends_at', '>=', $from))

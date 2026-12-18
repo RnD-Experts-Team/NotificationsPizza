@@ -36,9 +36,13 @@ class AnnouncementController extends Controller
 
     public function show(Request $request, Announcement $announcement): JsonResponse
     {
-        return response()->json($this->service->showForUser($announcement, (int) $request->user()->id));
+        $userId = (int) $request->user()->id;
+        abort_unless($announcement->isVisibleTo($userId), 404);
+
+        return response()->json($this->service->showForUser($announcement, $userId));
     }
 
+    // Editing a sourced announcement is allowed, but its source overwrites the fields on its next update.
     public function update(UpdateAnnouncementRequest $request, Announcement $announcement): JsonResponse
     {
         $updated = $this->service->update($announcement, $request->validated(), (int) $request->user()->id);
@@ -48,6 +52,9 @@ class AnnouncementController extends Controller
 
     public function destroy(Announcement $announcement): JsonResponse
     {
+        // Deleting would lose the recipients, and the source's next upsert would recreate it partially.
+        abort_if($announcement->source !== null, 422, 'Managed by Courses - archive the course instead.');
+
         $this->service->delete($announcement);
 
         return response()->json([
@@ -87,9 +94,9 @@ class AnnouncementController extends Controller
 
     public function toggleLike(Request $request, Announcement $announcement): JsonResponse
     {
-        abort_unless($announcement->setting('likes_enabled'), 403, 'Likes are turned off for this announcement.');
-
         $userId = (int) $request->user()->id;
+        abort_unless($announcement->isVisibleTo($userId), 404);
+        abort_unless($announcement->setting('likes_enabled'), 403, 'Likes are turned off for this announcement.');
 
         return response()->json($announcement->toggleLike($userId));
     }
