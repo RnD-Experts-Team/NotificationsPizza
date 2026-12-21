@@ -7,7 +7,9 @@ use App\Models\Announcement;
 use App\Models\AnnouncementComment;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -19,26 +21,22 @@ class AnnouncementCommentService
     }
 
     /**
-     * Oldest-first (chat-style) — see the open question in the task list
-     * about whether the manager wants it the other way around.
+     * The top-level comments, oldest first (chat-style), each with its
+     * `replies_count`. Replies come from listReplies().
      */
     public function listForAnnouncement(int $announcementId, int $userId, int $perPage = 15): LengthAwarePaginator
     {
-        return AnnouncementComment::query()
-            ->where('announcement_id', $announcementId)
-            ->with(['user:id,name', 'mentionedUsers:id,name'])
-            ->withCount('likes')
-            ->with(['likes' => function ($query) use ($userId) {
-                $query->where('user_id', $userId);
-            }])
-            ->orderBy('created_at')
-            ->paginate($perPage)
-            ->through(function (AnnouncementComment $comment) {
-                $comment->setAttribute('liked_by_me', $comment->likes->isNotEmpty());
-                $comment->makeHidden('likes');
+        return $this->decorated(
+            AnnouncementComment::query()->where('announcement_id', $announcementId)->whereNull('parent_id')->withCount('replies'),
+            $userId,
+            $perPage,
+        );
+    }
 
-                return $this->withMentions($comment);
-            });
+    /** One comment's replies, oldest first, in the same shape as a comment. */
+    public function listReplies(AnnouncementComment $comment, int $userId, int $perPage = 10): LengthAwarePaginator
+    {
+        return $this->decorated($comment->replies()->getQuery(), $userId, $perPage);
     }
 
     public function create(Announcement $announcement, int $userId, array $data): AnnouncementComment
@@ -47,6 +45,7 @@ class AnnouncementCommentService
             throw new AuthorizationException('Comments are turned off for this announcement.');
         }
 
+        $parent = $this->parentFor($announcement, $data['parent_id'] ?? null);
         $mentionIds = (array) ($data['mention_user_ids'] ?? []);
 
         if ($mentionIds !== [] && !$announcement->setting('mentions_enabled')) {
@@ -55,9 +54,10 @@ class AnnouncementCommentService
             ]);
         }
 
-        [$comment, $mentioned] = DB::transaction(function () use ($announcement, $userId, $data, $mentionIds) {
+        [$comment, $mentioned] = DB::transaction(function () use ($announcement, $userId, $data, $mentionIds, $parent) {
             $comment = AnnouncementComment::query()->create([
                 'announcement_id' => $announcement->id,
+                'parent_id' => $parent?->id,
                 'user_id' => $userId,
                 'body' => $data['body'] ?? null,
                 'media_path' => $data['media_path'] ?? null,
@@ -68,11 +68,15 @@ class AnnouncementCommentService
         });
 
         $comment->load(['user:id,name', 'mentionedUsers:id,name']);
+        $comment->setAttribute('replies_count', 0);
+        $comment->setAttribute('likes_count', 0);
+        $comment->setAttribute('liked_by_me', false);
 
-        // On a targeted announcement a mention only reaches people who can see it.
-        if ($announcement->targeted) {
-            $mentioned = array_values(array_intersect($mentioned, $announcement->currentRecipients()->pluck('user_id')->all()));
-        }
+        // On a targeted announcement a notification only reaches people who can see it.
+        $recipients = $announcement->targeted ? $announcement->currentRecipients()->pluck('user_id')->all() : null;
+        $canSee = fn (int $id) => $recipients === null || in_array($id, $recipients, true);
+
+        $mentioned = array_values(array_filter($mentioned, $canSee));
 
         // Never dispatch with an empty list: SendBulkNotificationJob treats
         // "no user ids" as "every user".
@@ -86,35 +90,113 @@ class AnnouncementCommentService
                     'action_url' => "/announcements/{$announcement->id}?comment={$comment->id}",
                     'announcement_id' => $announcement->id,
                     'comment_id' => $comment->id,
+                    'parent_id' => $comment->parent_id,
                     'mentioned_by' => ['id' => $userId, 'name' => $comment->user?->name],
                 ],
                 userIds: $mentioned,
             ));
         }
 
-        return $this->withMentions($comment);
+        // The person replied to — unless it is the replier, or they already got the mention.
+        $parentAuthor = $parent ? (int) $parent->user_id : null;
+
+        if ($parentAuthor !== null && $parentAuthor !== $userId && !in_array($parentAuthor, $mentioned, true) && $canSee($parentAuthor)) {
+            dispatch(new SendBulkNotificationJob(
+                channels: (array) config('services.announcements.mentions.notify_channels', ['web']),
+                payload: [
+                    'type' => 'announcement.comment.reply',
+                    'title' => ($comment->user?->name ?? 'Someone').' replied to your comment',
+                    'body' => Str::limit((string) $comment->body, 120),
+                    'action_url' => "/announcements/{$announcement->id}?comment={$comment->id}",
+                    'announcement_id' => $announcement->id,
+                    'comment_id' => $comment->id,
+                    'parent_id' => $parent->id,
+                    'replied_by' => ['id' => $userId, 'name' => $comment->user?->name],
+                ],
+                userIds: [$parentAuthor],
+            ));
+        }
+
+        return $comment->exposeMentions();
     }
 
-    /**
-     * Only the comment's own author may delete it. There is no admin-override
-     * here yet — the open question about whether an admin/role flag should
-     * also be allowed to delete comments hasn't been answered.
-     */
+    /** The comment's own author only. */
     public function delete(AnnouncementComment $comment, int $requestingUserId): void
     {
         if ($comment->user_id !== $requestingUserId) {
             throw new AuthorizationException('You can only delete your own comment.');
         }
 
-        $mediaPath = $comment->media_path;
+        $this->destroy($comment);
+    }
+
+    /**
+     * Anyone's comment. Who may call it is decided by pizzasys for the admin
+     * route (DELETE /announcements/admin/comments/{comment}); there is no role
+     * check here on purpose.
+     */
+    public function deleteAsModerator(AnnouncementComment $comment, int $moderatorId): void
+    {
+        Log::info('Announcement comment deleted by a moderator', [
+            'comment_id' => $comment->id,
+            'announcement_id' => $comment->announcement_id,
+            'author_id' => $comment->user_id,
+            'moderator_id' => $moderatorId,
+            'replies' => $comment->replies()->count(),
+        ]);
+
+        $this->destroy($comment);
+    }
+
+    /** Deletes the comment, its replies (the model does that) and every one of their media files. */
+    private function destroy(AnnouncementComment $comment): void
+    {
+        $mediaPaths = $comment->replies()->pluck('media_path')->push($comment->media_path)->filter()->all();
 
         $comment->delete();
 
-        $this->mediaService->deleteByPath($mediaPath);
+        foreach ($mediaPaths as $path) {
+            $this->mediaService->deleteByPath($path);
+        }
     }
 
-    private function withMentions(AnnouncementComment $comment): AnnouncementComment
+    /**
+     * The comment a new one replies to, on this announcement. A reply to a
+     * reply goes under that reply's parent: one level only.
+     */
+    private function parentFor(Announcement $announcement, mixed $parentId): ?AnnouncementComment
     {
-        return $comment->exposeMentions();
+        if ($parentId === null) {
+            return null;
+        }
+
+        $parent = AnnouncementComment::query()->where('announcement_id', $announcement->id)->find((int) $parentId);
+
+        if ($parent === null) {
+            throw ValidationException::withMessages([
+                'parent_id' => 'The comment you are replying to does not exist on this announcement.',
+            ]);
+        }
+
+        return $parent->parent_id ? $parent->parent : $parent;
+    }
+
+    private function decorated(Builder $query, int $userId, int $perPage): LengthAwarePaginator
+    {
+        return $query
+            ->with(['user:id,name', 'mentionedUsers:id,name'])
+            ->withCount('likes')
+            ->with(['likes' => function ($query) use ($userId) {
+                $query->where('user_id', $userId);
+            }])
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->paginate($perPage)
+            ->through(function (AnnouncementComment $comment) {
+                $comment->setAttribute('liked_by_me', $comment->likes->isNotEmpty());
+                $comment->makeHidden('likes');
+
+                return $comment->exposeMentions();
+            });
     }
 }

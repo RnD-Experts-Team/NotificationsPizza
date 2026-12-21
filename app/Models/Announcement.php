@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Services\Announcement\AnnouncementMediaService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
@@ -18,6 +19,7 @@ class Announcement extends Model
 
 
     protected $fillable = [
+        'created_by',
         'type',
         'title',
         'body',
@@ -43,6 +45,7 @@ class Announcement extends Model
     ];
 
     protected $casts = [
+        'created_by' => 'integer',
         'is_active' => 'boolean',
         'is_pinned' => 'boolean',
         'targeted' => 'boolean',
@@ -69,17 +72,25 @@ class Announcement extends Model
     protected $with = [
         'settings',
         'attachments',
+        'author:id,name',
     ];
 
     /**
      * The comments FK cascades in the database, which skips model events —
-     * delete them as models first so their likes and mentions go too.
+     * delete them as models first so their likes and mentions go too. Only
+     * top-level ones: each deletes its own replies.
      */
     protected static function booted(): void
     {
         static::deleting(function (Announcement $announcement): void {
-            $announcement->comments()->get()->each->delete();
+            $announcement->comments()->whereNull('parent_id')->get()->each->delete();
         });
+    }
+
+    /** Who wrote it: `author: {id, name}` in the JSON, null when nobody did (see created_by). */
+    public function author(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
     }
 
     /** A post without a settings row behaves as if it had one with the defaults. */

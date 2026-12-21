@@ -27,6 +27,7 @@ class AnnouncementReportController extends Controller
             'media_type' => 'media_type',
             'likes_count' => 'likes_count',
             'created_at' => 'created_at',
+            'parent_id' => 'parent_id', // empty = a comment, a number = a reply to that comment
         ],
         'voters' => ['id' => 'id', 'name' => 'name', 'email' => 'email', 'option_id' => 'option_id', 'option_label' => 'option_label', 'voted_at' => 'voted_at'],
         'not_voted' => ['id' => 'id', 'name' => 'name', 'email' => 'email'],
