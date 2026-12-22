@@ -43,6 +43,11 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     // endpoint for like — see Likeable.
     Route::delete('/announcement/comments/{comment}', [AnnouncementCommentController::class, 'destroy']);
     Route::post('/announcement/comments/{comment}/like', [AnnouncementCommentController::class, 'toggleLike']);
+    Route::get('/announcement/comments/{comment}/replies', [AnnouncementCommentController::class, 'replies']);
+
+    // Deletes anyone's comment. Admin-only through a pizzasys rule on
+    // DELETE /announcements/admin/comments/* (super admin) — no role check here.
+    Route::delete('/admin/comments/{comment}', [AnnouncementCommentController::class, 'moderatorDestroy']);
 
     // The @ picker searches on every keystroke, so it gets the polling tier.
     Route::get('/mentions/users', [AnnouncementMentionController::class, 'users'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');

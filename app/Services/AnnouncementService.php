@@ -60,6 +60,7 @@ class AnnouncementService
     {
         [$announcement, $mentioned] = DB::transaction(function () use ($data, $userId) {
             $announcement = Announcement::query()->create([
+                'created_by' => $userId,
                 'type' => $data['type'] ?? 'general',
                 'title' => $data['title'],
                 'body' => $data['body'],
@@ -452,6 +453,9 @@ class AnnouncementService
     private function withPoll(Announcement $announcement, int $userId, bool $fullResults = false): Announcement
     {
         $announcement->exposeMentions();
+
+        // `author: {id, name}` only — a refresh() reloads the relation with every column.
+        $announcement->setRelation('author', $announcement->author?->setVisible(['id', 'name']));
 
         $poll = $announcement->relationLoaded('poll') ? $announcement->poll : $announcement->poll()->first();
 

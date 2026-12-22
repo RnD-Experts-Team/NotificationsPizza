@@ -89,7 +89,8 @@ class AnnouncementReportService
         }
 
         return [
-            'announcement' => $announcement->only(['id', 'title', 'is_active', 'starts_at', 'ends_at', 'created_at']),
+            'announcement' => $announcement->only(['id', 'title', 'is_active', 'starts_at', 'ends_at', 'created_at', 'created_by'])
+                + ['author' => $announcement->author?->only(['id', 'name'])],
             'summary' => $this->summary($announcement, $filters),
             'viewers' => $page('viewers'),
             'unseen' => $page('unseen'),
