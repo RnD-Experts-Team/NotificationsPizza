@@ -26,6 +26,8 @@ class StoreAnnouncementCommentRequest extends FormRequest
             // No video in comments — the manager only asked for image/GIF here,
             // unlike the announcement itself which also allows video.
             'media_type' => ['nullable', 'string', 'in:image,gif', 'required_with:media_path'],
+            // A reply: the comment it answers, on the same announcement (checked by the service).
+            'parent_id' => ['nullable', 'integer', 'min:1'],
         ], $this->mentionRules());
     }
 
