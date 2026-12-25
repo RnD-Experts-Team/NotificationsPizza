@@ -6,6 +6,7 @@ use App\Http\Requests\Announcement\MarkAnnouncementsSeenRequest;
 use App\Http\Requests\Announcement\StoreAnnouncementRequest;
 use App\Http\Requests\Announcement\UpdateAnnouncementRequest;
 use App\Models\Announcement;
+use App\Models\User;
 use App\Services\AnnouncementService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -92,10 +93,31 @@ class AnnouncementController extends Controller
         ]);
     }
 
+    /**
+     * Who a "users" post is for, by name (paginated, A–Z): for the composer
+     * when editing. Not in `show`, which every recipient can call. pizzasys
+     * lets anyone through a route with no rule (authz.allow_if_no_rule), so
+     * that answer is refused here: the names must never be open by accident.
+     */
+    public function recipients(Request $request, Announcement $announcement): JsonResponse
+    {
+        $grantedBy = data_get((array) $request->attributes->get('authz_ext', []), 'granted_by');
+        abort_if($grantedBy === 'no-rule-allowed', 403, 'Listing recipients needs a pizzasys rule for this route.');
+
+        $perPage = max(1, min(100, (int) $request->integer('per_page', 50)));
+
+        return response()->json(
+            User::query()
+                ->whereIn('id', $announcement->currentRecipients()->select('user_id'))
+                ->orderBy('name')
+                ->paginate($perPage, ['id', 'name'])
+        );
+    }
+
     public function toggleLike(Request $request, Announcement $announcement): JsonResponse
     {
         $userId = (int) $request->user()->id;
-        abort_unless($announcement->isVisibleTo($userId), 404);
+        abort_unless($announcement->isLiveFor($userId), 404);
         abort_unless($announcement->setting('likes_enabled'), 403, 'Likes are turned off for this announcement.');
 
         return response()->json($announcement->toggleLike($userId));
