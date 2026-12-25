@@ -3,11 +3,13 @@
 namespace App\Models;
 
 use App\Services\Announcement\AnnouncementMediaService;
+use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\Date;
 
 class Announcement extends Model
 {
@@ -51,6 +53,7 @@ class Announcement extends Model
         'targeted' => 'boolean',
         'starts_at' => 'datetime',
         'ends_at' => 'datetime',
+        'notified_at' => 'datetime',
         'media_width' => 'integer',
         'media_height' => 'integer',
         'media_duration_seconds' => 'integer',
@@ -61,11 +64,14 @@ class Announcement extends Model
         'source',
         'source_ref',
         'source_version',
+        'notified_at',
     ];
 
     protected $appends = [
         'media_url',
         'media_poster_url',
+        'audience',
+        'audience_locked',
     ];
 
     /** Every response and every setting() check needs them. */
@@ -126,6 +132,45 @@ class Announcement extends Model
             && ($this->ends_at === null || $this->ends_at->gte($now));
     }
 
+    /** The query form of isLive(). */
+    public function scopeLive(Builder $query): Builder
+    {
+        $now = now();
+
+        return $query->where('is_active', true)
+            ->where(fn (Builder $q) => $q->whereNull('starts_at')->orWhere('starts_at', '<=', $now))
+            ->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>=', $now));
+    }
+
+    /**
+     * Live and meant for this user: only then may they react to it (comment,
+     * like, mark it seen). A scheduled, turned-off or ended post doesn't exist
+     * for them yet, so a comment there would bell @mentioned people about a
+     * post they can't open.
+     */
+    public function isLiveFor(int $userId): bool
+    {
+        return $this->isLive() && $this->isVisibleTo($userId);
+    }
+
+    /**
+     * Every date is stored in UTC. Laravel on its own keeps the clock time and
+     * drops the offset ("12:00+03:00" would be saved as 12:00 UTC, 3 hours
+     * late); here the time is converted first (→ 09:00 UTC).
+     */
+    public function fromDateTime($value)
+    {
+        if (is_string($value) && $value !== '' && !is_numeric($value)) {
+            $value = Date::parse($value);
+        }
+
+        if ($value instanceof DateTimeInterface) {
+            $value = Date::instance($value)->utc();
+        }
+
+        return parent::fromDateTime($value);
+    }
+
     /**
      * Computed from the stored `media_path` (a disk-relative path for our
      * own uploads, or an external GIF-provider URL passed through as-is) —
@@ -154,6 +199,18 @@ class Announcement extends Model
     public function currentRecipients(): HasMany
     {
         return $this->recipients()->whereNull('removed_at');
+    }
+
+    /** "everyone", or "users" = only its recipients (picked people, or a course's). */
+    public function getAudienceAttribute(): string
+    {
+        return $this->targeted ? 'users' : 'everyone';
+    }
+
+    /** A Courses post: its audience comes from Courses and can't be edited here. */
+    public function getAudienceLockedAttribute(): bool
+    {
+        return $this->source !== null;
     }
 
     /** Everyone sees an untargeted post; a targeted one only its recipients. */

@@ -11,10 +11,12 @@ class AnnouncementRecipient extends Model
         'user_id',
         'version',
         'removed_at',
+        'notified_at',
     ];
 
     protected $casts = [
         'version' => 'integer',
         'removed_at' => 'datetime',
+        'notified_at' => 'datetime',
     ];
 }

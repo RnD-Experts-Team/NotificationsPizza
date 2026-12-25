@@ -62,6 +62,8 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     });
 
     Route::get('/{announcement}', [AnnouncementController::class, 'show']);
+    // Names of a "users" post's people — pizzasys rule: same roles as editing.
+    Route::get('/{announcement}/recipients', [AnnouncementController::class, 'recipients']);
     Route::put('/{announcement}', [AnnouncementController::class, 'update']);
     Route::delete('/{announcement}', [AnnouncementController::class, 'destroy']);
     Route::post('/{announcement}/like', [AnnouncementController::class, 'toggleLike']);
@@ -79,4 +81,7 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('notifications')
     Route::get('/unread', [NotificationController::class, 'unread'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
     Route::post('/read-all', [NotificationController::class, 'markAllAsRead']);
     Route::post('/{id}/read', [NotificationController::class, 'markAsRead']);
+    // Browser push: save this browser's Firebase token / remove it on logout.
+    Route::post('/push-tokens', [\App\Http\Controllers\WebPushTokenController::class, 'store']);
+    Route::delete('/push-tokens', [\App\Http\Controllers\WebPushTokenController::class, 'destroy']);
 });

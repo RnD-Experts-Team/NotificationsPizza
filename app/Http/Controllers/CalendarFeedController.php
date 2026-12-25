@@ -60,7 +60,7 @@ class CalendarFeedController extends Controller
             ->where(fn ($q) => $q->whereNull('ends_at')->orWhere('ends_at', '>=', $from))
             ->orderByRaw('COALESCE(starts_at, created_at)')
             ->orderBy('id')
-            ->get(['id', 'type', 'title', 'is_pinned', 'starts_at', 'ends_at', 'created_at', 'updated_at'])
+            ->get(['id', 'type', 'title', 'is_active', 'is_pinned', 'starts_at', 'ends_at', 'created_at', 'updated_at'])
             ->map(fn (Announcement $a) => $this->event($a))
             ->all();
 
@@ -94,8 +94,9 @@ class CalendarFeedController extends Controller
             'status'     => 'info',
             'people'     => [],
             // Same path the announcement notifications already send, so the
-            // dashboard needs no new route.
-            'link'       => '/announcements/' . $a->id,
+            // dashboard needs no new route. Only while the post is live: the
+            // feed can't open one that hasn't started or has ended.
+            'link'       => $a->isLive() ? '/announcements/' . $a->id : null,
             'updated_at' => $this->utc($a->updated_at),
             'extra'      => [
                 'is_pinned'  => (bool) $a->is_pinned,

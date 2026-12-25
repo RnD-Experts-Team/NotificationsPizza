@@ -4,6 +4,7 @@ namespace App\Http\Requests\Announcement;
 
 use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementAttachments;
 use App\Http\Requests\Announcement\Concerns\ValidatesAnnouncementOptions;
+use App\Http\Requests\Announcement\Concerns\ValidatesAudience;
 use App\Http\Requests\Announcement\Concerns\ValidatesMediaKind;
 use App\Http\Requests\Announcement\Concerns\ValidatesMentions;
 use App\Models\Announcement;
@@ -16,6 +17,7 @@ class UpdateAnnouncementRequest extends FormRequest
 {
     use ValidatesAnnouncementAttachments;
     use ValidatesAnnouncementOptions;
+    use ValidatesAudience;
     use ValidatesMediaKind;
     use ValidatesMentions;
 
@@ -46,7 +48,7 @@ class UpdateAnnouncementRequest extends FormRequest
             'media_duration_seconds' => ['sometimes', 'nullable', 'integer', 'min:0'],
             'color_start' => ['sometimes', 'nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'color_end' => ['sometimes', 'nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
-        ], $this->settingsRules(), $this->attachmentRules($this->route('announcement')?->id), $this->pollRules(optionsRequired: false), $this->mentionRules());
+        ], $this->settingsRules(), $this->attachmentRules($this->route('announcement')?->id), $this->pollRules(optionsRequired: false), $this->mentionRules(), $this->audienceRules());
     }
 
     public function withValidator(Validator $validator): void
@@ -54,6 +56,7 @@ class UpdateAnnouncementRequest extends FormRequest
         $validator->after(function (Validator $validator) {
             $this->validatePollChoices($validator);
             $this->validateMentions($validator);
+            $this->validateAudience($validator, $this->route('announcement'));
             $this->validateMediaKind($validator);
             $this->validatePosterKind($validator, $this->route('announcement')?->media_type);
 
