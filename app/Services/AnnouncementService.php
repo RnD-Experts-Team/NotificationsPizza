@@ -353,10 +353,16 @@ class AnnouncementService
      * Recipient ids are stored even before the user is synced locally (they see it
      * once they are); only users that exist locally, and are newly (re)added, get the
      * bell, and only when `notify`. An upsert with no users for an announcement that does
-     * not exist yet is a refresh of something never announced: nothing is created.
+     * not exist yet is a refresh of something never announced: nothing is created -
+     * unless it is for everyone.
+     *
+     * `audience` "everyone" (a public course): visible to all, versioned like the
+     * other fields. Turning so rings everyone once (with `notify`, while live);
+     * people added while it is for everyone are belled themselves. Recipients
+     * are kept, so "users" again shows it to just them, without a new bell.
      * Runs inside the event consumer's transaction.
      *
-     * @param array{source:string,source_ref:string,version:int,notify?:bool,type?:?string,title:string,body?:?string,action_label?:?string,action_url?:?string,is_active?:bool,users:array<int,int>} $data
+     * @param array{source:string,source_ref:string,version:int,notify?:bool,audience?:string,type?:?string,title:string,body?:?string,action_label?:?string,action_url?:?string,is_active?:bool,users:array<int,int>} $data
      */
     public function upsertTargeted(array $data): void
     {
@@ -367,12 +373,19 @@ class AnnouncementService
             ['targeted' => true],
         );
 
-        if (!$announcement->exists && $data['users'] === []) {
+        $everyone = ($data['audience'] ?? 'users') === 'everyone';
+
+        if (!$announcement->exists && $data['users'] === [] && !$everyone) {
             return;
         }
 
+        $becameEveryone = false;
+
         if ($announcement->source_version === null || $version >= $announcement->source_version) {
+            $becameEveryone = $everyone && (!$announcement->exists || $announcement->targeted);
+
             $announcement->fill([
+                'targeted' => !$everyone,
                 'type' => $data['type'] ?? 'general',
                 'title' => $data['title'],
                 'body' => $data['body'] ?? '',
@@ -389,6 +402,12 @@ class AnnouncementService
         // a first bell to everyone: recipients are belled one by one instead.
         $this->markAnnounced($announcement);
 
+        if (!$announcement->targeted) {
+            $this->ringEveryone($announcement, $becameEveryone, $data['notify'] ?? true);
+
+            return;
+        }
+
         if ($added !== [] && !($data['notify'] ?? true)) {
             // The source asked for no bell: nothing is owed to them.
             $announcement->recipients()->whereIn('user_id', $added)->update(['notified_at' => now()]);
@@ -397,6 +416,41 @@ class AnnouncementService
         }
 
         $this->notifyPendingRecipients($announcement->refresh());
+    }
+
+    /**
+     * The bells of a source post that is for everyone (a public course): when
+     * it just turned so, one "new announcement" bell to all; otherwise only the
+     * recipients still owed one (people assigned while it is public). Either
+     * way its recipients are marked belled, so going back to "users" rings
+     * nobody again. Nothing rings while the post is not live or without `notify`.
+     */
+    private function ringEveryone(Announcement $announcement, bool $becameEveryone, bool $notify): void
+    {
+        $owed = $announcement->currentRecipients()
+            ->whereNull('notified_at')
+            ->whereIn('user_id', User::query()->select('id'))
+            ->pluck('user_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        if (!$notify || !$announcement->isLive()) {
+            if (!$notify && $owed !== []) {
+                $announcement->recipients()->whereIn('user_id', $owed)->update(['notified_at' => now()]);
+            }
+
+            return;
+        }
+
+        if ($owed !== []) {
+            $announcement->recipients()->whereIn('user_id', $owed)->update(['notified_at' => now()]);
+        }
+
+        if ($becameEveryone) {
+            $this->notify($announcement->refresh(), 'announcement.created');
+        } elseif ($owed !== []) {
+            $this->notify($announcement, 'announcement.created', $owed);
+        }
     }
 
     /**
