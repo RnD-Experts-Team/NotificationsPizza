@@ -31,6 +31,8 @@ class AnnouncementReportController extends Controller
         ],
         'voters' => ['id' => 'id', 'name' => 'name', 'email' => 'email', 'option_id' => 'option_id', 'option_label' => 'option_label', 'voted_at' => 'voted_at'],
         'not_voted' => ['id' => 'id', 'name' => 'name', 'email' => 'email'],
+        'answers' => ['id' => 'id', 'name' => 'name', 'email' => 'email', 'answer' => 'answer', 'answered_at' => 'answered_at'],
+        'not_answered' => ['id' => 'id', 'name' => 'name', 'email' => 'email'],
     ];
 
     public function __construct(
@@ -56,7 +58,7 @@ class AnnouncementReportController extends Controller
         }
 
         $query = $this->service->listQuery($announcement, $list, $request->filters(), $request->validated('option_id'));
-        abort_if($query === null, 404, 'This announcement has no poll.');
+        abort_if($query === null, 404, in_array($list, ['answers', 'not_answered'], true) ? 'This announcement has no question.' : 'This announcement has no poll.');
 
         if (!$request->wantsCsv()) {
             return response()->json(AnnouncementReportService::paginated($query, $request->perPage(), $request->pageNumber()));

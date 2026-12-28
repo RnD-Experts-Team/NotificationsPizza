@@ -48,7 +48,7 @@ class StoreAnnouncementRequest extends FormRequest
             'media_duration_seconds' => ['nullable', 'integer', 'min:0'],
             'color_start' => ['nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'color_end' => ['nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
-        ], $this->settingsRules(), $this->attachmentRules(null), $this->pollRules(optionsRequired: true), $this->mentionRules(), $this->audienceRules());
+        ], $this->settingsRules(), $this->attachmentRules(null), $this->pollRules(optionsRequired: true), $this->questionRules(), $this->mentionRules(), $this->audienceRules());
     }
 
     /**

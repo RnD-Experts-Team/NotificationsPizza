@@ -245,4 +245,10 @@ class Announcement extends Model
     {
         return $this->hasOne(AnnouncementPoll::class);
     }
+
+    /** The optional written question (always required — see AnnouncementQuestionService). */
+    public function question(): HasOne
+    {
+        return $this->hasOne(AnnouncementQuestion::class);
+    }
 }

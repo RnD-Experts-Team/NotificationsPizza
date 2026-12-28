@@ -48,7 +48,7 @@ class UpdateAnnouncementRequest extends FormRequest
             'media_duration_seconds' => ['sometimes', 'nullable', 'integer', 'min:0'],
             'color_start' => ['sometimes', 'nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'color_end' => ['sometimes', 'nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
-        ], $this->settingsRules(), $this->attachmentRules($this->route('announcement')?->id), $this->pollRules(optionsRequired: false), $this->mentionRules(), $this->audienceRules());
+        ], $this->settingsRules(), $this->attachmentRules($this->route('announcement')?->id), $this->pollRules(optionsRequired: false), $this->questionRules(), $this->mentionRules(), $this->audienceRules());
     }
 
     public function withValidator(Validator $validator): void

@@ -7,6 +7,7 @@ use App\Models\AnnouncementComment;
 use App\Models\AnnouncementLike;
 use App\Models\AnnouncementMention;
 use App\Models\AnnouncementPollVote;
+use App\Models\AnnouncementQuestionAnswer;
 use App\Models\AnnouncementUserState;
 use App\Models\User;
 use App\Services\RoleStoreRecipientResolver;
@@ -37,6 +38,7 @@ class AnnouncementReportService
             ->when($filters['to'] ?? null, fn ($q, $to) => $q->where('created_at', '<=', Carbon::parse($to)->endOfDay()));
 
         $votes = $this->scoped(AnnouncementPollVote::query(), $filters, 'created_at')->select('poll_id', 'user_id')->distinct();
+        $answers = $this->scoped(AnnouncementQuestionAnswer::query(), $filters, 'updated_at');
 
         return [
             'announcements' => [
@@ -54,6 +56,7 @@ class AnnouncementReportService
                 'likes' => $this->scoped(AnnouncementLike::query()->where('likeable_type', (new Announcement())->getMorphClass()), $filters, 'created_at')->count(),
                 'comments' => $this->scoped(AnnouncementComment::query(), $filters, 'created_at')->count(),
                 'poll_voters' => DB::query()->fromSub($votes, 'v')->count(),
+                'question_answers' => $answers->count(),
                 'mentions' => $this->scoped(AnnouncementMention::query(), $filters, 'created_at')->count(),
             ],
             'top_announcements' => Announcement::query()
@@ -71,8 +74,8 @@ class AnnouncementReportService
         ];
     }
 
-    /** The lists one report holds; `voters` and `not_voted` only with a poll. */
-    public const LISTS = ['viewers', 'unseen', 'likers', 'comments', 'voters', 'not_voted'];
+    /** The lists one report holds; `voters` and `not_voted` only with a poll, `answers` and `not_answered` only with a question. */
+    public const LISTS = ['viewers', 'unseen', 'likers', 'comments', 'voters', 'not_voted', 'answers', 'not_answered'];
 
     /**
      * Everything about one announcement, each list on page 1. The next pages
@@ -88,6 +91,13 @@ class AnnouncementReportService
             $poll['not_voted'] = $page('not_voted');
         }
 
+        $question = $this->questionResults($announcement, $filters);
+
+        if ($question !== null) {
+            $question['answers'] = $page('answers');
+            $question['not_answered'] = $page('not_answered');
+        }
+
         return [
             'announcement' => $announcement->only(['id', 'title', 'is_active', 'starts_at', 'ends_at', 'created_at', 'created_by'])
                 + ['author' => $announcement->author?->only(['id', 'name'])],
@@ -97,13 +107,18 @@ class AnnouncementReportService
             'likers' => $page('likers'),
             'comments' => ['top_commenters' => $this->topCommenters($announcement, $filters)] + $page('comments'),
             'poll' => $poll,
+            'question' => $question,
         ];
     }
 
-    /** One list's query, by name (see LISTS). Null for a poll list on a post without a poll. */
+    /** One list's query, by name (see LISTS). Null for a poll / question list on a post without one. */
     public function listQuery(Announcement $announcement, string $list, array $filters, ?int $optionId = null)
     {
         if (in_array($list, ['voters', 'not_voted'], true) && $announcement->poll === null) {
+            return null;
+        }
+
+        if (in_array($list, ['answers', 'not_answered'], true) && $announcement->question === null) {
             return null;
         }
 
@@ -114,6 +129,8 @@ class AnnouncementReportService
             'comments' => $this->comments($announcement, $filters),
             'voters' => $this->pollVoters($announcement, null, $optionId, $filters),
             'not_voted' => $this->pollVoters($announcement, 'not_voted', null, $filters),
+            'answers' => $this->questionAnswers($announcement, null, $filters),
+            'not_answered' => $this->questionAnswers($announcement, 'not_answered', $filters),
         };
     }
 
@@ -157,6 +174,7 @@ class AnnouncementReportService
                 'created_at',
             )->count(),
             'poll_voters' => $poll ? $this->scoped($poll->votes(), $filters, 'created_at')->distinct()->count('user_id') : null,
+            'question_answers' => $announcement->question ? $this->scoped($announcement->question->answers(), $filters, 'updated_at')->count() : null,
         ];
     }
 
@@ -290,6 +308,54 @@ class AnnouncementReportService
             ->select('users.id', 'users.name', 'users.email', 'o.id as option_id', 'o.label as option_label', 'v.created_at as voted_at')
             ->orderByDesc('v.created_at')
             ->orderBy('v.id');
+    }
+
+    /** The question with its counts (admin view), or null without one. */
+    private function questionResults(Announcement $announcement, array $filters): ?array
+    {
+        $question = $announcement->question;
+
+        if ($question === null) {
+            return null;
+        }
+
+        $answered = $this->scoped($question->answers(), $filters, 'updated_at')->count();
+        $audience = $this->audience($announcement, $filters)->count();
+
+        return [
+            'id' => $question->id,
+            'text' => $question->text,
+            'audience_count' => $audience,
+            'answers_count' => $answered,
+            'not_answered_count' => max(0, $audience - $answered),
+            'answer_rate' => $audience > 0 ? round($answered / $audience * 100, 1) : 0.0,
+        ];
+    }
+
+    /** Each answer with who wrote it (newest first); status not_answered = audience who didn't answer. */
+    private function questionAnswers(Announcement $announcement, ?string $status, array $filters)
+    {
+        $question = $announcement->question;
+
+        if ($status === 'not_answered') {
+            return $this->audience($announcement, $filters)
+                ->whereNotIn('id', AnnouncementQuestionAnswer::query()->where('question_id', $question->id)->select('user_id'))
+                ->select('id', 'name', 'email')
+                ->orderBy('name')
+                ->orderBy('id');
+        }
+
+        return $this->scoped(
+            User::query()
+                ->join('announcement_question_answers as qa', 'qa.user_id', '=', 'users.id')
+                ->where('qa.question_id', $question->id),
+            $filters,
+            'qa.updated_at',
+            'users.id',
+        )
+            ->select('users.id', 'users.name', 'users.email', 'qa.answer', 'qa.updated_at as answered_at')
+            ->orderByDesc('qa.updated_at')
+            ->orderBy('qa.id');
     }
 
     /** Who the post was for: its current recipients if targeted, else everyone; narrowed to filters.store_id. */
