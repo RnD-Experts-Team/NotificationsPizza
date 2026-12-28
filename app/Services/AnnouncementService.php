@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Announcement;
 use App\Models\AnnouncementUserState;
 use App\Models\User;
+use App\Models\UserStoreRole;
 use App\Services\Announcement\AnnouncementMediaService;
 use App\Services\Announcement\AnnouncementPollService;
 use App\Services\Announcement\AnnouncementQuestionService;
@@ -14,6 +15,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use App\Services\NotificationService;
+use App\Services\RoleStoreRecipientResolver;
 use App\Jobs\AnnounceScheduledAnnouncementJob;
 use App\Jobs\SendBulkNotificationJob;
 
@@ -25,6 +27,7 @@ class AnnouncementService
         private readonly AnnouncementMediaService $mediaService,
         private readonly AnnouncementPollService $pollService,
         private readonly AnnouncementQuestionService $questionService,
+        private readonly RoleStoreRecipientResolver $roleResolver,
     ) {
     }
 
@@ -100,9 +103,14 @@ class AnnouncementService
                 $this->questionService->save($announcement, $data['question']);
             }
 
-            if (($data['audience'] ?? 'everyone') === 'users') {
+            $audience = $data['audience'] ?? 'everyone';
+
+            if ($audience === 'users') {
                 $announcement->update(['targeted' => true]);
                 $this->syncRecipients($announcement, (array) $data['recipient_user_ids'], alreadyBelled: false);
+            } elseif ($audience === 'roles') {
+                $announcement->setRoleAudience((array) $data['recipient_roles'], (array) ($data['recipient_store_ids'] ?? []));
+                $this->syncRecipients($announcement, $this->roleAudienceUserIds($announcement), alreadyBelled: false);
             }
 
             return [$announcement, $announcement->addMentions((array) ($data['mention_user_ids'] ?? []), $userId)];
@@ -161,8 +169,11 @@ class AnnouncementService
                 $removedAttachmentPaths = $this->syncAttachments($announcement, $data['attachments']);
             }
 
-            if (array_key_exists('audience', $data) || array_key_exists('recipient_user_ids', $data)) {
+            if (array_intersect(['audience', 'recipient_user_ids', 'recipient_roles', 'recipient_store_ids'], array_keys($data)) !== []) {
                 $this->updateAudience($announcement, $data);
+            } elseif ($announcement->audience === 'roles') {
+                // Catch up with role changes made while it had ended.
+                $this->syncRecipients($announcement, $this->roleAudienceUserIds($announcement), alreadyBelled: false);
             }
 
             // Sent = the full list for the edited text; left out = unchanged.
@@ -207,17 +218,20 @@ class AnnouncementService
     }
 
     /**
-     * Applies an edit's `audience` / `recipient_user_ids` (already validated,
-     * never for a Courses post). "everyone" → visible to all again; "users" →
-     * only the list (+ the author). People switched from an "everyone" post
-     * that was already announced got its bell then, so they aren't belled again.
+     * Applies an edit's `audience` / `recipient_user_ids` / `recipient_roles` /
+     * `recipient_store_ids` (already validated, never for a Courses post).
+     * "everyone" → visible to all again; "users" → only the list (+ the
+     * author); "roles" → everyone with those roles (+ the author). People
+     * switched from an "everyone" post that was already announced got its bell
+     * then, so they aren't belled again.
      */
     private function updateAudience(Announcement $announcement, array $data): void
     {
-        $audience = $data['audience'] ?? ($announcement->targeted ? 'users' : 'everyone');
+        $audience = $data['audience'] ?? $announcement->audience;
 
         if ($audience === 'everyone') {
             if ($announcement->targeted) {
+                $announcement->clearRoleAudience();
                 $announcement->update(['targeted' => false]);
                 $announcement->currentRecipients()->update(['removed_at' => now()]);
             }
@@ -225,15 +239,83 @@ class AnnouncementService
             return;
         }
 
-        $wasEveryone = !$announcement->targeted;
+        $alreadyBelled = !$announcement->targeted && $announcement->notified_at !== null;
 
-        if ($wasEveryone) {
+        if ($audience === 'users') {
+            $announcement->clearRoleAudience();
             $announcement->update(['targeted' => true]);
+
+            if (array_key_exists('recipient_user_ids', $data)) {
+                $this->syncRecipients($announcement, (array) $data['recipient_user_ids'], alreadyBelled: $alreadyBelled);
+            }
+
+            return;
         }
 
-        if (array_key_exists('recipient_user_ids', $data)) {
-            $this->syncRecipients($announcement, (array) $data['recipient_user_ids'], alreadyBelled: $wasEveryone && $announcement->notified_at !== null);
-        }
+        // Left out = unchanged (none yet: no stores = all stores).
+        $announcement->setRoleAudience(
+            array_key_exists('recipient_roles', $data) ? (array) $data['recipient_roles'] : (array) $announcement->audience_roles,
+            array_key_exists('recipient_store_ids', $data) ? (array) ($data['recipient_store_ids'] ?? []) : (array) $announcement->audience_store_ids,
+        );
+        $this->syncRecipients($announcement, $this->roleAudienceUserIds($announcement), alreadyBelled: $alreadyBelled);
+    }
+
+    /**
+     * Everyone who has one of a "roles" post's roles right now (in its stores;
+     * someone with the role for all stores counts in any store).
+     *
+     * @return int[]
+     */
+    private function roleAudienceUserIds(Announcement $announcement): array
+    {
+        return $this->roleResolver
+            ->usersQuery((array) $announcement->audience_roles, (array) ($announcement->audience_store_ids ?? []))
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+    }
+
+    /**
+     * After a role change in pizzasys: adds `$userId` to, or removes them
+     * from, every "roles" post that hasn't ended, as their roles now say. A
+     * person added to a post that was already announced gets its bell now if
+     * it is live (otherwise when it goes live / at its start time). The
+     * author is never removed.
+     */
+    public function syncRoleAudiencesForUser(int $userId): void
+    {
+        $roles = UserStoreRole::query()->where('user_id', $userId)->where('active', true)->distinct()->pluck('role_name')->all();
+
+        Announcement::query()
+            ->roleAudience()
+            ->whereNull('source')
+            ->where(fn ($q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', now()))
+            // Only posts they may join (one of their roles) or may leave (they're in it).
+            ->where(fn ($q) => $q
+                ->whereHas('roleTargets', fn ($r) => $r->whereIn('role_name', $roles))
+                ->orWhereHas('currentRecipients', fn ($r) => $r->where('user_id', $userId)))
+            ->each(function (Announcement $announcement) use ($userId) {
+                $matches = $this->roleResolver
+                    ->usersQuery((array) $announcement->audience_roles, (array) ($announcement->audience_store_ids ?? []))
+                    ->whereKey($userId)
+                    ->exists();
+
+                $row = $announcement->recipients()->where('user_id', $userId)->first();
+                $isRecipient = $row !== null && $row->removed_at === null;
+                $version = (int) now()->getTimestampMs();
+
+                if ($matches && !$isRecipient) {
+                    $row
+                        ? $row->update(['version' => $version, 'removed_at' => null])
+                        : $announcement->recipients()->create(['user_id' => $userId, 'version' => $version, 'notified_at' => null]);
+
+                    if ($announcement->notified_at !== null) {
+                        $this->notifyPendingRecipients($announcement);
+                    }
+                } elseif (!$matches && $isRecipient && $userId !== (int) $announcement->created_by) {
+                    $row->update(['removed_at' => now(), 'version' => $version]);
+                }
+            });
     }
 
     /**

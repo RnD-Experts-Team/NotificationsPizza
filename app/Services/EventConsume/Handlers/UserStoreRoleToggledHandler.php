@@ -3,11 +3,14 @@
 namespace App\Services\EventConsume\Handlers;
 
 use App\Models\UserStoreRole;
+use App\Services\EventConsume\Concerns\SyncsRoleAudiences;
 use App\Services\EventConsume\EventHandlerInterface;
 use Illuminate\Support\Facades\DB;
 
 class UserStoreRoleToggledHandler implements EventHandlerInterface
 {
+    use SyncsRoleAudiences;
+
     public function handle(array $event): void
     {
         $assignmentId = $this->asInt(
@@ -36,6 +39,8 @@ class UserStoreRoleToggledHandler implements EventHandlerInterface
                 ->whereKey($assignmentId)
                 ->update(['active' => (bool) $after]);
         });
+
+        $this->syncRoleAudiences((int) UserStoreRole::query()->whereKey($assignmentId)->value('user_id'));
     }
 
     private function asInt(mixed $v): int

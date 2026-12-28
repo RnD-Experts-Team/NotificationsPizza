@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AnnouncementAudienceController;
 use App\Http\Controllers\AnnouncementCommentController;
 use App\Http\Controllers\AnnouncementController;
 use App\Http\Controllers\AnnouncementMediaController;
@@ -52,6 +53,11 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
 
     // The @ picker searches on every keystroke, so it gets the polling tier.
     Route::get('/mentions/users', [AnnouncementMentionController::class, 'users'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
+
+    // Composer pickers for a "roles" post — pizzasys rules: same roles as
+    // editing. Above /{announcement}, like reports.
+    Route::get('/audience/roles', [AnnouncementAudienceController::class, 'roles']);
+    Route::get('/audience/stores', [AnnouncementAudienceController::class, 'stores']);
 
     // Admin reports. Admin-only through a pizzasys rule on
     // /announcements/reports/* — must stay above /{announcement}, or

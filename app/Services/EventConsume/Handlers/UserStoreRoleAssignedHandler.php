@@ -5,11 +5,14 @@ namespace App\Services\EventConsume\Handlers;
 use App\Models\Store;
 use App\Models\User;
 use App\Models\UserStoreRole;
+use App\Services\EventConsume\Concerns\SyncsRoleAudiences;
 use App\Services\EventConsume\EventHandlerInterface;
 use Illuminate\Support\Facades\DB;
 
 class UserStoreRoleAssignedHandler implements EventHandlerInterface
 {
+    use SyncsRoleAudiences;
+
     public function handle(array $event): void
     {
         $a = $this->extractAssignmentPayload($event);
@@ -62,6 +65,8 @@ class UserStoreRoleAssignedHandler implements EventHandlerInterface
                 ]
             );
         });
+
+        $this->syncRoleAudiences($userId);
     }
 
     private function extractAssignmentPayload(array $event): array
