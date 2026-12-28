@@ -5,6 +5,7 @@ use App\Http\Controllers\AnnouncementController;
 use App\Http\Controllers\AnnouncementMediaController;
 use App\Http\Controllers\AnnouncementMentionController;
 use App\Http\Controllers\AnnouncementPollController;
+use App\Http\Controllers\AnnouncementQuestionController;
 use App\Http\Controllers\AnnouncementReportController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\NotificationController;
@@ -74,6 +75,9 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     Route::put('/{announcement}/poll/vote', [AnnouncementPollController::class, 'vote']);
     Route::delete('/{announcement}/poll/vote', [AnnouncementPollController::class, 'retract']);
     Route::get('/{announcement}/poll/voters', [AnnouncementPollController::class, 'voters']);
+
+    // Question: PUT creates or edits the caller's answer (it's required, so no delete).
+    Route::put('/{announcement}/question/answer', [AnnouncementQuestionController::class, 'answer']);
 });
 
 Route::middleware(['throttle:api', 'auth.token.store'])->prefix('notifications')->group(function () {

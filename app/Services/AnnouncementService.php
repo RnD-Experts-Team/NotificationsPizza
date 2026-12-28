@@ -7,6 +7,7 @@ use App\Models\AnnouncementUserState;
 use App\Models\User;
 use App\Services\Announcement\AnnouncementMediaService;
 use App\Services\Announcement\AnnouncementPollService;
+use App\Services\Announcement\AnnouncementQuestionService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -23,6 +24,7 @@ class AnnouncementService
         private readonly NotificationService $notificationService,
         private readonly AnnouncementMediaService $mediaService,
         private readonly AnnouncementPollService $pollService,
+        private readonly AnnouncementQuestionService $questionService,
     ) {
     }
 
@@ -44,6 +46,7 @@ class AnnouncementService
                 $q->where('user_id', $userId);
             }]))
             ->with(AnnouncementPollService::eagerLoadsFor((int) $userId))
+            ->with(AnnouncementQuestionService::eagerLoadsFor((int) $userId))
             ->with('mentionedUsers:id,name')
             ->orderByDesc('is_pinned')
             ->orderByDesc('created_at')
@@ -91,6 +94,10 @@ class AnnouncementService
 
             if (!empty($data['poll'])) {
                 $this->pollService->save($announcement, $data['poll']);
+            }
+
+            if (!empty($data['question'])) {
+                $this->questionService->save($announcement, $data['question']);
             }
 
             if (($data['audience'] ?? 'everyone') === 'users') {
@@ -144,6 +151,10 @@ class AnnouncementService
 
             if (array_key_exists('poll', $data)) {
                 $this->pollService->save($announcement, $data['poll']);
+            }
+
+            if (array_key_exists('question', $data)) {
+                $this->questionService->save($announcement, $data['question']);
             }
 
             if (array_key_exists('attachments', $data)) {
@@ -626,7 +637,7 @@ class AnnouncementService
 
     public function showForUser(Announcement $announcement, int $userId): Announcement
     {
-        $announcement->load(AnnouncementPollService::eagerLoadsFor($userId));
+        $announcement->load(AnnouncementPollService::eagerLoadsFor($userId) + AnnouncementQuestionService::eagerLoadsFor($userId));
 
         return $this->withPoll($announcement, $userId);
     }
@@ -643,9 +654,15 @@ class AnnouncementService
     public function getUnseenForUser(int $userId): Collection
     {
         return $this->liveForUserQuery($userId)
-            ->whereDoesntHave('userStates', function ($q) use ($userId) {
-                $q->where('user_id', $userId)
-                    ->whereNotNull('seen_at');
+            // Not seen yet, or seen but its required question not answered yet.
+            ->where(function ($q) use ($userId) {
+                $q->whereDoesntHave('userStates', function ($s) use ($userId) {
+                    $s->where('user_id', $userId)
+                        ->whereNotNull('seen_at');
+                })->orWhereHas('question', function ($question) use ($userId) {
+                    $question->where('required', true)
+                        ->whereDoesntHave('answers', fn ($a) => $a->where('user_id', $userId));
+                });
             })
             ->orderByDesc('is_pinned')
             ->orderBy('created_at', 'asc')
@@ -698,6 +715,7 @@ class AnnouncementService
                 $q->where('user_id', $userId);
             }])
             ->with(AnnouncementPollService::eagerLoadsFor($userId))
+            ->with(AnnouncementQuestionService::eagerLoadsFor($userId))
             ->with('mentionedUsers:id,name')
             ->visibleTo($userId)
             ->live();
@@ -731,6 +749,11 @@ class AnnouncementService
 
         $announcement->unsetRelation('poll');
         $announcement->setAttribute('poll', $poll ? $this->pollService->present($poll, $userId, $fullResults) : null);
+
+        $question = $announcement->relationLoaded('question') ? $announcement->question : $announcement->question()->first();
+
+        $announcement->unsetRelation('question');
+        $announcement->setAttribute('question', $question ? $this->questionService->present($question, $userId, $fullResults) : null);
 
         return $announcement;
     }
