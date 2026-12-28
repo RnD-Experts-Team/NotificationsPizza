@@ -654,13 +654,14 @@ class AnnouncementService
     public function getUnseenForUser(int $userId): Collection
     {
         return $this->liveForUserQuery($userId)
-            // Not seen yet, or seen but its (required) question not answered yet.
+            // Not seen yet, or seen but its required question not answered yet.
             ->where(function ($q) use ($userId) {
                 $q->whereDoesntHave('userStates', function ($s) use ($userId) {
                     $s->where('user_id', $userId)
                         ->whereNotNull('seen_at');
                 })->orWhereHas('question', function ($question) use ($userId) {
-                    $question->whereDoesntHave('answers', fn ($a) => $a->where('user_id', $userId));
+                    $question->where('required', true)
+                        ->whereDoesntHave('answers', fn ($a) => $a->where('user_id', $userId));
                 });
             })
             ->orderByDesc('is_pinned')

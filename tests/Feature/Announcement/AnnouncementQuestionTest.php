@@ -52,6 +52,7 @@ class AnnouncementQuestionTest extends TestCase
         $this->getJson("/api/announcements/{$id}", $this->headers())
             ->assertOk()
             ->assertJsonPath('question.text', 'What will you change this week?')
+            ->assertJsonPath('question.required', true) // the default
             ->assertJsonPath('question.my_answer', null)
             ->assertJsonPath('question.answered_at', null);
     }
@@ -277,6 +278,54 @@ class AnnouncementQuestionTest extends TestCase
         $this->getJson("/api/announcements/reports/{$id}?list=not_answered", $this->headers())
             ->assertNotFound()
             ->assertJsonPath('message', 'This announcement has no question.');
+    }
+
+    public function test_an_optional_question_can_be_answered_but_does_not_hold_the_popup(): void
+    {
+        $id = $this->createWithQuestion(['question' => ['text' => 'Any ideas for the menu?', 'required' => false]]);
+
+        $this->getJson("/api/announcements/{$id}", $this->headers())->assertJsonPath('question.required', false);
+
+        $this->postJson('/api/announcements/mark-seen', ['announcement_ids' => [$id]], $this->headers())->assertSuccessful();
+        $this->assertSame([], $this->unseenIds()); // seen: gone, though not answered
+
+        // Still 10+ characters when someone does answer.
+        $this->answer($id, 'too short')->assertUnprocessable()->assertJsonValidationErrors('answer');
+        $this->answer($id, 'More pizza options')->assertOk()->assertJsonPath('required', false);
+    }
+
+    public function test_required_can_be_switched_on_edit_and_is_kept_when_not_sent(): void
+    {
+        $id = $this->createWithQuestion();
+        $this->postJson('/api/announcements/mark-seen', ['announcement_ids' => [$id]], $this->headers())->assertSuccessful();
+        $this->assertSame([$id], $this->unseenIds()); // required, not answered
+
+        $this->putJson("/api/announcements/{$id}", ['question' => ['text' => 'What will you change this week?', 'required' => false]], $this->headers())
+            ->assertOk()->assertJsonPath('question.required', false);
+        $this->assertSame([], $this->unseenIds());
+
+        // Changing only the text keeps it optional.
+        $this->putJson("/api/announcements/{$id}", ['question' => ['text' => 'New wording here']], $this->headers())
+            ->assertOk()->assertJsonPath('question.required', false);
+
+        $this->putJson("/api/announcements/{$id}", ['question' => ['text' => 'New wording here', 'required' => true]], $this->headers())
+            ->assertOk()->assertJsonPath('question.required', true);
+        $this->assertSame([$id], $this->unseenIds());
+    }
+
+    public function test_required_must_be_a_boolean(): void
+    {
+        $this->postJson('/api/announcements', ['title' => 'A', 'body' => 'B', 'question' => ['text' => 'Hello there', 'required' => 'maybe']], $this->headers())
+            ->assertUnprocessable()->assertJsonValidationErrors('question.required');
+    }
+
+    public function test_the_report_says_whether_the_question_is_required(): void
+    {
+        $id = $this->createWithQuestion(['question' => ['text' => 'Optional one here', 'required' => false]]);
+
+        $this->getJson("/api/announcements/reports/{$id}", $this->headers())
+            ->assertOk()
+            ->assertJsonPath('question.required', false);
     }
 
     public function test_deleting_the_post_deletes_its_question_and_answers(): void

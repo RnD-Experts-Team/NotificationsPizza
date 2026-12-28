@@ -8,14 +8,20 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /**
- * A written question on an announcement. Always required: everyone who can
- * see the post must answer it (see AnnouncementQuestionService).
+ * A written question on an announcement. `required` (default true): everyone
+ * who can see the post must answer it — it stays in their popup until they
+ * do. Optional: they may answer (see AnnouncementQuestionService).
  */
 class AnnouncementQuestion extends Model
 {
     protected $fillable = [
         'announcement_id',
         'text',
+        'required',
+    ];
+
+    protected $casts = [
+        'required' => 'boolean',
     ];
 
     public function announcement(): BelongsTo

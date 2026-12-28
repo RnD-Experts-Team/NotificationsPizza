@@ -325,6 +325,7 @@ class AnnouncementReportService
         return [
             'id' => $question->id,
             'text' => $question->text,
+            'required' => (bool) $question->required,
             'audience_count' => $audience,
             'answers_count' => $answered,
             'not_answered_count' => max(0, $audience - $answered),

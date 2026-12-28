@@ -25,14 +25,16 @@ trait ValidatesAnnouncementOptions
     }
 
     /**
-     * The optional written question: `{ text }`; null removes it (with its
-     * answers). Always required for readers — there is no flag.
+     * The optional written question: `{ text, required? }`; null removes it
+     * (with its answers). `required` defaults to true on a new question and
+     * is left unchanged on edit when not sent.
      */
     protected function questionRules(): array
     {
         return [
             'question' => ['sometimes', 'nullable', 'array'],
             'question.text' => ['required_with:question', 'string', 'min:5', 'max:500'],
+            'question.required' => ['sometimes', 'boolean'],
         ];
     }
 
