@@ -125,6 +125,7 @@ class AnnouncementService
 
     public function update(Announcement $announcement, array $data, int $userId): Announcement
     {
+        $contentBefore = $this->contentOf($announcement);
         $previousMediaPath = $announcement->media_path;
         $previousPosterPath = $announcement->media_poster_path;
         $poster = $this->posterAfterUpdate($announcement, $data);
@@ -182,7 +183,9 @@ class AnnouncementService
                 : [];
         });
 
-        $announcement->refresh();
+        // saveSettings() drops the loaded settings, and refresh() only reloads
+        // what's still loaded: load them again for setting() and the response.
+        $announcement->refresh()->loadMissing('settings');
 
         if ($previousMediaPath && $previousMediaPath !== $announcement->media_path) {
             $this->mediaService->deleteByPath($previousMediaPath);
@@ -210,7 +213,13 @@ class AnnouncementService
                 ? null
                 : array_values(array_diff($announcement->currentRecipients()->pluck('user_id')->map(fn ($id) => (int) $id)->all(), $firstBell));
 
-            $this->notify($announcement, 'announcement.updated', $others);
+            // Only a change people would read again rings everyone: the
+            // title, message, media or files. Colours, pin, dates, settings,
+            // poll, question, button, audience… are saved silently.
+            if ($this->contentOf($announcement) !== $contentBefore) {
+                $this->notify($announcement, 'announcement.updated', $others);
+            }
+
             $this->notifyMentioned($announcement, $mentioned, $userId);
         }
 
@@ -353,6 +362,17 @@ class AnnouncementService
         $announcement->currentRecipients()
             ->whereNotIn('user_id', $ids)
             ->update(['removed_at' => now(), 'version' => $version]);
+    }
+
+    /**
+     * What an "updated" bell is about: the title, message, media and the set
+     * of files (reordering them or changing "download required" doesn't count).
+     */
+    private function contentOf(Announcement $announcement): array
+    {
+        $files = $announcement->attachments()->pluck('path')->sort()->values()->all();
+
+        return [$announcement->title, $announcement->body, $announcement->media_path, $files];
     }
 
     /** `recipients_count` on the post: how many people a "users" post is for (0 for "everyone"). */
