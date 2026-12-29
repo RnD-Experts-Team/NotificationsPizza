@@ -103,11 +103,12 @@ class TargetedAnnouncementTest extends TestCase
         $this->assertFalse($announcement->is_active);
         $this->assertEqualsCanonicalizing([9, 5, 12], $announcement->recipients()->pluck('user_id')->all());
 
-        Bus::assertDispatchedTimes(SendBulkNotificationJob::class, 2);
+        // Lina (12) was added while the post is off: no bell yet (see
+        // AnnouncementLiveRulesTest for the bell when it is turned back on).
+        Bus::assertDispatchedTimes(SendBulkNotificationJob::class, 1);
         Bus::assertDispatched(SendBulkNotificationJob::class, fn ($job) => collect($job->userIds)->sort()->values()->all() === [5, 9]
             && $job->payload['type'] === 'announcement.created'
             && $job->payload['announcement_id'] === $announcement->id);
-        Bus::assertDispatched(SendBulkNotificationJob::class, fn ($job) => $job->userIds === [12]);
     }
 
     public function test_nothing_is_sent_when_no_recipient_is_new_and_never_to_everyone(): void

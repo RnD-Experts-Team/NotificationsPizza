@@ -26,6 +26,13 @@ class UserDeletedHandler implements EventHandlerInterface
                 DB::table('user_groups')->where('user_id', $userId)->delete();
             }
 
+            // Off every targeted post (picked people, roles, Courses), so a
+            // post's people count doesn't keep counting someone who's gone.
+            DB::table('announcement_recipients')
+                ->where('user_id', $userId)
+                ->whereNull('removed_at')
+                ->update(['removed_at' => now(), 'updated_at' => now()]);
+
             User::query()->where('id', $userId)->delete();
         });
     }

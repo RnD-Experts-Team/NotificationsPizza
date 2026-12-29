@@ -34,8 +34,19 @@ return [
             'channel' => env('SLACK_BOT_USER_DEFAULT_CHANNEL'),
         ],
     ],
+    // Push notifications (Firebase Cloud Messaging HTTP v1) — see FirebaseService.
     'firebase' => [
-        'server_key' => env('FIREBASE_SERVER_KEY'),
+        // The service-account key: a path to its JSON file, or the JSON itself.
+        // Empty = push is off (nothing is sent; the in-app bell still works).
+        'credentials' => env('FIREBASE_CREDENTIALS'),
+        // Optional: taken from the JSON when empty.
+        'project_id' => env('FIREBASE_PROJECT_ID'),
+        // The dashboard's address (https://...). A click on a browser
+        // notification opens {this}/push?..., a dashboard page that sends the
+        // user on to the right place. Must be https (FCM's rule); empty or http = no click link.
+        'web_push_click_base' => env('FIREBASE_WEB_PUSH_CLICK_BASE'),
+        // Optional icon for browser notifications (absolute URL).
+        'web_push_icon' => env('FIREBASE_WEB_PUSH_ICON'),
     ],
 
     // GIF picker for announcements/comments (WhatsApp-style trending/search
@@ -60,9 +71,10 @@ return [
         'max_image_kb' => (int) env('ANNOUNCEMENTS_MAX_IMAGE_KB', 10240),
         'max_document_kb' => (int) env('ANNOUNCEMENTS_MAX_DOCUMENT_KB', 25600),
         'comment_max_length' => (int) env('ANNOUNCEMENTS_COMMENT_MAX_LENGTH', 2000),
-        // Channels a new/updated announcement notifies on (web, mobile).
+        // Channels a new/updated announcement notifies on: web (in-app bell),
+        // push (browser push, needs Firebase), mobile (phone app).
         // A post can only turn the notification off (settings.notify_enabled).
-        'default_notify_channels' => array_values(array_filter(array_map('trim', explode(',', (string) env('ANNOUNCEMENTS_NOTIFY_CHANNELS', 'web'))))),
+        'default_notify_channels' => array_values(array_filter(array_map('trim', explode(',', (string) env('ANNOUNCEMENTS_NOTIFY_CHANNELS', 'web,push'))))),
 
         'poll' => [
             'max_options' => (int) env('ANNOUNCEMENTS_POLL_MAX_OPTIONS', 10),
@@ -74,7 +86,8 @@ return [
             // all = anyone can be mentioned; same_store = only users who
             // share a store with the author (user_store_roles).
             'scope' => env('ANNOUNCEMENTS_MENTIONS_SCOPE', 'all'),
-            'notify_channels' => array_values(array_filter(array_map('trim', explode(',', (string) env('ANNOUNCEMENTS_MENTIONS_CHANNELS', 'web,mobile'))))),
+            // Also used by the comment bells (reply, new comment for the post's author).
+            'notify_channels' => array_values(array_filter(array_map('trim', explode(',', (string) env('ANNOUNCEMENTS_MENTIONS_CHANNELS', 'web,push'))))),
         ],
 
         'reports' => [

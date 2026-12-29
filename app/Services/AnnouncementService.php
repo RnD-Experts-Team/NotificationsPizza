@@ -5,14 +5,18 @@ namespace App\Services;
 use App\Models\Announcement;
 use App\Models\AnnouncementUserState;
 use App\Models\User;
+use App\Models\UserStoreRole;
 use App\Services\Announcement\AnnouncementMediaService;
 use App\Services\Announcement\AnnouncementPollService;
+use App\Services\Announcement\AnnouncementQuestionService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use App\Services\NotificationService;
+use App\Services\RoleStoreRecipientResolver;
+use App\Jobs\AnnounceScheduledAnnouncementJob;
 use App\Jobs\SendBulkNotificationJob;
 
 class AnnouncementService
@@ -22,6 +26,8 @@ class AnnouncementService
         private readonly NotificationService $notificationService,
         private readonly AnnouncementMediaService $mediaService,
         private readonly AnnouncementPollService $pollService,
+        private readonly AnnouncementQuestionService $questionService,
+        private readonly RoleStoreRecipientResolver $roleResolver,
     ) {
     }
 
@@ -36,12 +42,14 @@ class AnnouncementService
             ->withCount([
                 'likes',
                 'comments',
+                'currentRecipients as recipients_count',
                 'userStates as views_count' => fn ($q) => $q->whereNotNull('seen_at'),
             ])
             ->when($userId !== null, fn ($query) => $query->with(['likes' => function ($q) use ($userId) {
                 $q->where('user_id', $userId);
             }]))
             ->with(AnnouncementPollService::eagerLoadsFor((int) $userId))
+            ->with(AnnouncementQuestionService::eagerLoadsFor((int) $userId))
             ->with('mentionedUsers:id,name')
             ->orderByDesc('is_pinned')
             ->orderByDesc('created_at')
@@ -80,6 +88,7 @@ class AnnouncementService
                 'media_duration_seconds' => $data['media_duration_seconds'] ?? null,
                 'color_start' => $data['color_start'] ?? null,
                 'color_end' => $data['color_end'] ?? null,
+                'include_author' => $data['include_author'] ?? true,
             ]);
 
             // Always a row, so the post keeps today's defaults if they change later.
@@ -91,24 +100,41 @@ class AnnouncementService
                 $this->pollService->save($announcement, $data['poll']);
             }
 
+            if (!empty($data['question'])) {
+                $this->questionService->save($announcement, $data['question']);
+            }
+
+            $audience = $data['audience'] ?? 'everyone';
+
+            if ($audience === 'users') {
+                $announcement->update(['targeted' => true]);
+                $this->syncRecipients($announcement, (array) $data['recipient_user_ids'], alreadyBelled: false);
+            } elseif ($audience === 'roles') {
+                $announcement->setRoleAudience((array) $data['recipient_roles'], (array) ($data['recipient_store_ids'] ?? []));
+                $this->syncRecipients($announcement, $this->roleAudienceUserIds($announcement), alreadyBelled: false);
+            }
+
             return [$announcement, $announcement->addMentions((array) ($data['mention_user_ids'] ?? []), $userId)];
         });
 
-        $this->notify($announcement, 'announcement.created');
-        $this->notifyMentioned($announcement, $mentioned, $userId);
+        // Live now: the bell (and the @mentions) go out now. Scheduled: a
+        // delayed job sends them at its start time. Inactive: when turned on.
+        $this->announceIfLive($announcement) || $this->scheduleAnnouncement($announcement);
 
-        return $this->withPoll($announcement->refresh()->loadMissing('attachments'), $userId, fullResults: true);
+        return $this->withPoll($this->withRecipientsCount($announcement->refresh()->loadMissing('attachments')), $userId, fullResults: true);
     }
 
     public function update(Announcement $announcement, array $data, int $userId): Announcement
     {
+        $contentBefore = $this->contentOf($announcement);
+        $authorToggled = array_key_exists('include_author', $data) && (bool) $data['include_author'] !== $announcement->include_author;
         $previousMediaPath = $announcement->media_path;
         $previousPosterPath = $announcement->media_poster_path;
         $poster = $this->posterAfterUpdate($announcement, $data);
 
         $removedAttachmentPaths = [];
 
-        $mentioned = DB::transaction(function () use ($announcement, $data, $userId, $poster, &$removedAttachmentPaths) {
+        $mentioned = DB::transaction(function () use ($announcement, $data, $userId, $poster, $authorToggled, &$removedAttachmentPaths) {
             $announcement->update([
                 'media_poster_path' => $poster,
                 'type' => $data['type'] ?? $announcement->type,
@@ -128,6 +154,7 @@ class AnnouncementService
                 'media_duration_seconds' => array_key_exists('media_duration_seconds', $data) ? $data['media_duration_seconds'] : $announcement->media_duration_seconds,
                 'color_start' => array_key_exists('color_start', $data) ? $data['color_start'] : $announcement->color_start,
                 'color_end' => array_key_exists('color_end', $data) ? $data['color_end'] : $announcement->color_end,
+                'include_author' => $data['include_author'] ?? $announcement->include_author,
             ]);
 
             if (array_key_exists('settings', $data)) {
@@ -138,8 +165,22 @@ class AnnouncementService
                 $this->pollService->save($announcement, $data['poll']);
             }
 
+            if (array_key_exists('question', $data)) {
+                $this->questionService->save($announcement, $data['question']);
+            }
+
             if (array_key_exists('attachments', $data)) {
                 $removedAttachmentPaths = $this->syncAttachments($announcement, $data['attachments']);
+            }
+
+            if (array_intersect(['audience', 'recipient_user_ids', 'recipient_roles', 'recipient_store_ids'], array_keys($data)) !== []) {
+                $this->updateAudience($announcement, $data, $authorToggled);
+            } elseif ($announcement->audience === 'roles') {
+                // Catch up with role changes made while it had ended.
+                $this->syncRecipients($announcement, $this->roleAudienceUserIds($announcement), alreadyBelled: false);
+            } elseif ($announcement->audience === 'users' && $authorToggled) {
+                // The same people, with or without the author.
+                $this->syncRecipients($announcement, $this->pickedUserIds($announcement), alreadyBelled: false);
             }
 
             // Sent = the full list for the edited text; left out = unchanged.
@@ -148,7 +189,9 @@ class AnnouncementService
                 : [];
         });
 
-        $announcement->refresh();
+        // saveSettings() drops the loaded settings, and refresh() only reloads
+        // what's still loaded: load them again for setting() and the response.
+        $announcement->refresh()->loadMissing('settings');
 
         if ($previousMediaPath && $previousMediaPath !== $announcement->media_path) {
             $this->mediaService->deleteByPath($previousMediaPath);
@@ -162,10 +205,212 @@ class AnnouncementService
             $this->mediaService->deleteDocument($path);
         }
 
-        $this->notify($announcement, 'announcement.updated');
-        $this->notifyMentioned($announcement, $mentioned, $userId);
+        if ($announcement->notified_at === null) {
+            // Never announced yet: its first bell, if this edit made it live
+            // (activated, or its start moved to now). Otherwise a job for its
+            // (maybe new) start time; people newly @mentioned are told then.
+            $this->announceIfLive($announcement) || $this->scheduleAnnouncement($announcement);
+        } elseif ($announcement->isLive()) {
+            // Already announced and visible: tell people about the change.
+            // A targeted post's recipients added while it was off get their
+            // first bell instead ("created"), not an "updated" one too.
+            $firstBell = $this->notifyPendingRecipients($announcement);
+            $others = $firstBell === []
+                ? null
+                : array_values(array_diff($announcement->currentRecipients()->pluck('user_id')->map(fn ($id) => (int) $id)->all(), $firstBell));
 
-        return $this->withPoll($announcement, $userId, fullResults: true);
+            // Only a change people would read again rings everyone: the
+            // title, message, media or files. Colours, pin, dates, settings,
+            // poll, question, button, audience… are saved silently.
+            if ($this->contentOf($announcement) !== $contentBefore) {
+                $this->notify($announcement, 'announcement.updated', $others);
+            }
+
+            $this->notifyMentioned($announcement, $mentioned, $userId);
+        }
+
+        return $this->withPoll($this->withRecipientsCount($announcement), $userId, fullResults: true);
+    }
+
+    /**
+     * Applies an edit's `audience` / `recipient_user_ids` / `recipient_roles` /
+     * `recipient_store_ids` (already validated, never for a Courses post).
+     * "everyone" → visible to all again; "users" → only the list (+ the
+     * author); "roles" → everyone with those roles (+ the author). People
+     * switched from an "everyone" post that was already announced got its bell
+     * then, so they aren't belled again.
+     */
+    private function updateAudience(Announcement $announcement, array $data, bool $authorToggled): void
+    {
+        $audience = $data['audience'] ?? $announcement->audience;
+
+        if ($audience === 'everyone') {
+            if ($announcement->targeted) {
+                $announcement->clearRoleAudience();
+                $announcement->update(['targeted' => false]);
+                $announcement->currentRecipients()->update(['removed_at' => now()]);
+            }
+
+            return;
+        }
+
+        $alreadyBelled = !$announcement->targeted && $announcement->notified_at !== null;
+
+        if ($audience === 'users') {
+            $announcement->clearRoleAudience();
+            $announcement->update(['targeted' => true]);
+
+            if (array_key_exists('recipient_user_ids', $data)) {
+                $this->syncRecipients($announcement, (array) $data['recipient_user_ids'], alreadyBelled: $alreadyBelled);
+            } elseif ($authorToggled) {
+                $this->syncRecipients($announcement, $this->pickedUserIds($announcement), alreadyBelled: $alreadyBelled);
+            }
+
+            return;
+        }
+
+        // Left out = unchanged (none yet: no stores = all stores).
+        $announcement->setRoleAudience(
+            array_key_exists('recipient_roles', $data) ? (array) $data['recipient_roles'] : (array) $announcement->audience_roles,
+            array_key_exists('recipient_store_ids', $data) ? (array) ($data['recipient_store_ids'] ?? []) : (array) $announcement->audience_store_ids,
+        );
+        $this->syncRecipients($announcement, $this->roleAudienceUserIds($announcement), alreadyBelled: $alreadyBelled);
+    }
+
+    /**
+     * A "users" post's picked people: its current recipients but its author
+     * (added or left out by `include_author`, never picked).
+     *
+     * @return int[]
+     */
+    private function pickedUserIds(Announcement $announcement): array
+    {
+        return $announcement->currentRecipients()
+            ->when($announcement->created_by !== null, fn ($q) => $q->where('user_id', '!=', $announcement->created_by))
+            ->pluck('user_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+    }
+
+    /**
+     * Everyone who has one of a "roles" post's roles right now (in its stores;
+     * someone with the role for all stores counts in any store).
+     *
+     * @return int[]
+     */
+    private function roleAudienceUserIds(Announcement $announcement): array
+    {
+        return $this->roleResolver
+            ->usersQuery((array) $announcement->audience_roles, (array) ($announcement->audience_store_ids ?? []))
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+    }
+
+    /**
+     * After a role change in pizzasys: adds `$userId` to, or removes them
+     * from, every "roles" post that hasn't ended, as their roles now say. A
+     * person added to a post that was already announced gets its bell now if
+     * it is live (otherwise when it goes live / at its start time). The
+     * author follows `include_author`, not their roles.
+     */
+    public function syncRoleAudiencesForUser(int $userId): void
+    {
+        $roles = UserStoreRole::query()->where('user_id', $userId)->where('active', true)->distinct()->pluck('role_name')->all();
+
+        Announcement::query()
+            ->roleAudience()
+            ->whereNull('source')
+            ->where(fn ($q) => $q->whereNull('ends_at')->orWhere('ends_at', '>', now()))
+            // Only posts they may join (one of their roles) or may leave (they're in it).
+            ->where(fn ($q) => $q
+                ->whereHas('roleTargets', fn ($r) => $r->whereIn('role_name', $roles))
+                ->orWhereHas('currentRecipients', fn ($r) => $r->where('user_id', $userId)))
+            ->each(function (Announcement $announcement) use ($userId) {
+                if ($userId === $announcement->created_by) {
+                    return;
+                }
+
+                $matches = $this->roleResolver
+                    ->usersQuery((array) $announcement->audience_roles, (array) ($announcement->audience_store_ids ?? []))
+                    ->whereKey($userId)
+                    ->exists();
+
+                $row = $announcement->recipients()->where('user_id', $userId)->first();
+                $isRecipient = $row !== null && $row->removed_at === null;
+                $version = (int) now()->getTimestampMs();
+
+                if ($matches && !$isRecipient) {
+                    $row
+                        ? $row->update(['version' => $version, 'removed_at' => null])
+                        : $announcement->recipients()->create(['user_id' => $userId, 'version' => $version, 'notified_at' => null]);
+
+                    if ($announcement->notified_at !== null) {
+                        $this->notifyPendingRecipients($announcement);
+                    }
+                } elseif (!$matches && $isRecipient) {
+                    $row->update(['removed_at' => now(), 'version' => $version]);
+                }
+            });
+    }
+
+    /**
+     * Makes the post's current recipients exactly `$userIds`, plus its author
+     * if `include_author` (else without them, even if picked or in a role).
+     * New people are owed the "new announcement" bell (recipient notified_at
+     * null, sent by notifyPendingRecipients while the post is live), unless
+     * `$alreadyBelled`. The author never gets a bell for their own post.
+     * Someone re-added keeps whether they were belled before. Dropped people
+     * are marked removed (they lose access).
+     *
+     * @param array<int, int|string> $userIds
+     */
+    private function syncRecipients(Announcement $announcement, array $userIds, bool $alreadyBelled): void
+    {
+        $author = $announcement->created_by !== null ? (int) $announcement->created_by : null;
+        $ids = array_values(array_unique(array_merge(
+            array_map('intval', $userIds),
+            $author !== null && $announcement->include_author ? [$author] : [],
+        )));
+
+        if ($author !== null && !$announcement->include_author) {
+            $ids = array_values(array_diff($ids, [$author]));
+        }
+
+        $version = (int) now()->getTimestampMs();
+        $rows = $announcement->recipients()->get()->keyBy('user_id');
+
+        foreach ($ids as $id) {
+            $row = $rows->get($id);
+            $belled = ($id === $author || $alreadyBelled) ? now() : null;
+
+            if (!$row) {
+                $announcement->recipients()->create(['user_id' => $id, 'version' => $version, 'notified_at' => $belled]);
+            } elseif ($row->removed_at !== null) {
+                $row->update(['version' => $version, 'removed_at' => null, 'notified_at' => $row->notified_at ?? $belled]);
+            }
+        }
+
+        $announcement->currentRecipients()
+            ->whereNotIn('user_id', $ids)
+            ->update(['removed_at' => now(), 'version' => $version]);
+    }
+
+    /**
+     * What an "updated" bell is about: the title, message, media and the set
+     * of files (reordering them or changing "download required" doesn't count).
+     */
+    private function contentOf(Announcement $announcement): array
+    {
+        $files = $announcement->attachments()->pluck('path')->sort()->values()->all();
+
+        return [$announcement->title, $announcement->body, $announcement->media_path, $files];
+    }
+
+    /** `recipients_count` on the post: how many people a "users" post is for (0 for "everyone"). */
+    private function withRecipientsCount(Announcement $announcement): Announcement
+    {
+        return $announcement->loadCount(['currentRecipients as recipients_count']);
     }
 
 
@@ -253,10 +498,16 @@ class AnnouncementService
      * Recipient ids are stored even before the user is synced locally (they see it
      * once they are); only users that exist locally, and are newly (re)added, get the
      * bell, and only when `notify`. An upsert with no users for an announcement that does
-     * not exist yet is a refresh of something never announced: nothing is created.
+     * not exist yet is a refresh of something never announced: nothing is created -
+     * unless it is for everyone.
+     *
+     * `audience` "everyone" (a public course): visible to all, versioned like the
+     * other fields. Turning so rings everyone once (with `notify`, while live);
+     * people added while it is for everyone are belled themselves. Recipients
+     * are kept, so "users" again shows it to just them, without a new bell.
      * Runs inside the event consumer's transaction.
      *
-     * @param array{source:string,source_ref:string,version:int,notify?:bool,type?:?string,title:string,body?:?string,action_label?:?string,action_url?:?string,is_active?:bool,users:array<int,int>} $data
+     * @param array{source:string,source_ref:string,version:int,notify?:bool,audience?:string,type?:?string,title:string,body?:?string,action_label?:?string,action_url?:?string,is_active?:bool,users:array<int,int>} $data
      */
     public function upsertTargeted(array $data): void
     {
@@ -267,12 +518,19 @@ class AnnouncementService
             ['targeted' => true],
         );
 
-        if (!$announcement->exists && $data['users'] === []) {
+        $everyone = ($data['audience'] ?? 'users') === 'everyone';
+
+        if (!$announcement->exists && $data['users'] === [] && !$everyone) {
             return;
         }
 
+        $becameEveryone = false;
+
         if ($announcement->source_version === null || $version >= $announcement->source_version) {
+            $becameEveryone = $everyone && (!$announcement->exists || $announcement->targeted);
+
             $announcement->fill([
+                'targeted' => !$everyone,
                 'type' => $data['type'] ?? 'general',
                 'title' => $data['title'],
                 'body' => $data['body'] ?? '',
@@ -285,19 +543,179 @@ class AnnouncementService
 
         $added = $this->applyRecipientVersion($announcement, $data['users'], $version, removed: false);
 
-        if ($added === [] || !($data['notify'] ?? true)) {
+        // Marked announced either way, so a later admin edit never sends it as
+        // a first bell to everyone: recipients are belled one by one instead.
+        $this->markAnnounced($announcement);
+
+        if (!$announcement->targeted) {
+            $this->ringEveryone($announcement, $becameEveryone, $data['notify'] ?? true);
+
             return;
         }
 
-        $local = User::query()->whereIn('id', $added)->pluck('id')->all();
-
-        if ($missing = array_diff($added, $local)) {
+        if ($added !== [] && !($data['notify'] ?? true)) {
+            // The source asked for no bell: nothing is owed to them.
+            $announcement->recipients()->whereIn('user_id', $added)->update(['notified_at' => now()]);
+        } elseif ($missing = array_diff($added, User::query()->whereIn('id', $added)->pluck('id')->all())) {
             Log::warning('Announcement recipients not synced yet, no bell sent', ['announcement_id' => $announcement->id, 'user_ids' => array_values($missing)]);
         }
 
-        if ($local !== []) {
-            $this->notify($announcement->refresh(), 'announcement.created', array_values($local));
+        $this->notifyPendingRecipients($announcement->refresh());
+    }
+
+    /**
+     * The bells of a source post that is for everyone (a public course): when
+     * it just turned so, one "new announcement" bell to all; otherwise only the
+     * recipients still owed one (people assigned while it is public). Either
+     * way its recipients are marked belled, so going back to "users" rings
+     * nobody again. Nothing rings while the post is not live or without `notify`.
+     */
+    private function ringEveryone(Announcement $announcement, bool $becameEveryone, bool $notify): void
+    {
+        $owed = $announcement->currentRecipients()
+            ->whereNull('notified_at')
+            ->whereIn('user_id', User::query()->select('id'))
+            ->pluck('user_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        if (!$notify || !$announcement->isLive()) {
+            if (!$notify && $owed !== []) {
+                $announcement->recipients()->whereIn('user_id', $owed)->update(['notified_at' => now()]);
+            }
+
+            return;
         }
+
+        if ($owed !== []) {
+            $announcement->recipients()->whereIn('user_id', $owed)->update(['notified_at' => now()]);
+        }
+
+        if ($becameEveryone) {
+            $this->notify($announcement->refresh(), 'announcement.created');
+        } elseif ($owed !== []) {
+            $this->notify($announcement, 'announcement.created', $owed);
+        }
+    }
+
+    /**
+     * Bells the recipients of a targeted post who are still owed its "new
+     * announcement" bell (recipient notified_at null), only while the post is
+     * live: someone added while it is turned off is belled when it is turned
+     * back on, not before. Users not synced locally yet wait too. Returns the
+     * ids belled.
+     *
+     * @return array<int, int>
+     */
+    private function notifyPendingRecipients(Announcement $announcement): array
+    {
+        if (!$announcement->targeted || !$announcement->isLive()) {
+            return [];
+        }
+
+        $userIds = DB::transaction(function () use ($announcement) {
+            $ids = $announcement->currentRecipients()
+                ->whereNull('notified_at')
+                ->whereIn('user_id', User::query()->select('id'))
+                ->lockForUpdate()
+                ->pluck('user_id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+
+            if ($ids !== []) {
+                $announcement->recipients()->whereIn('user_id', $ids)->update(['notified_at' => now()]);
+            }
+
+            return $ids;
+        });
+
+        if ($userIds !== []) {
+            $this->notify($announcement, 'announcement.created', $userIds);
+        }
+
+        return $userIds;
+    }
+
+    /**
+     * The post's first "new announcement" bell, and the bells of everyone
+     * @mentioned in it: sent once, when the post is live (active, started, not
+     * ended). Saving a post and AnnounceScheduledAnnouncementJob both call
+     * this; the conditional update lets only one of them send. Returns whether this call
+     * sent it. A post that ends before it was ever live is never announced.
+     */
+    public function announceIfLive(Announcement $announcement): bool
+    {
+        if ($announcement->notified_at !== null || !$announcement->isLive()) {
+            return false;
+        }
+
+        if (!$this->markAnnounced($announcement)) {
+            return false;
+        }
+
+        // A "users" post: only its picked people, each once (the author never).
+        $announcement->targeted
+            ? $this->notifyPendingRecipients($announcement)
+            : $this->notify($announcement, 'announcement.created');
+
+        $announcement->mentions()->get(['user_id', 'mentioned_by'])
+            ->groupBy('mentioned_by')
+            ->each(fn ($rows, $mentionedBy) => $this->notifyMentioned(
+                $announcement,
+                $rows->pluck('user_id')->map(fn ($id) => (int) $id)->all(),
+                (int) $mentionedBy,
+            ));
+
+        return true;
+    }
+
+    /**
+     * Queues the bell of a post that starts later: a job delayed until its
+     * start time (the queue worker runs it then). Only for an active,
+     * not-yet-announced post whose start is in the future and before its end.
+     * Called on every save, so a moved start time gets its own job; the old
+     * job finds the post not live and does nothing. Returns whether it queued.
+     */
+    private function scheduleAnnouncement(Announcement $announcement): bool
+    {
+        $startsAt = $announcement->starts_at;
+
+        if (
+            $announcement->notified_at !== null
+            || !$announcement->is_active
+            || $announcement->source !== null // Courses posts are belled per recipient by their events
+            || $startsAt === null
+            || $startsAt->lte(now())
+            || ($announcement->ends_at !== null && $announcement->ends_at->lt($startsAt))
+        ) {
+            return false;
+        }
+
+        dispatch(new AnnounceScheduledAnnouncementJob($announcement->id))->delay($startsAt)->afterCommit();
+
+        return true;
+    }
+
+    /**
+     * Claims the post's first bell: sets notified_at if nobody has yet.
+     * Returns false when it was already set (sent, or being sent elsewhere).
+     * A plain query, so updated_at does not move.
+     */
+    private function markAnnounced(Announcement $announcement): bool
+    {
+        $now = now();
+
+        $claimed = Announcement::query()
+            ->whereKey($announcement->getKey())
+            ->whereNull('notified_at')
+            ->toBase()
+            ->update(['notified_at' => $now]) === 1;
+
+        if ($claimed) {
+            $announcement->forceFill(['notified_at' => $now])->syncOriginalAttribute('notified_at');
+        }
+
+        return $claimed;
     }
 
     /**
@@ -333,11 +751,17 @@ class AnnouncementService
                 continue;
             }
 
-            if (!$removed && (!$row || $row->removed_at !== null)) {
+            $becomesCurrent = !$removed && (!$row || $row->removed_at !== null);
+
+            if ($becomesCurrent) {
                 $added[] = $userId;
             }
 
             $attributes = ['version' => $version, 'removed_at' => $removed ? ($row?->removed_at ?? now()) : null];
+
+            if ($becomesCurrent) {
+                $attributes['notified_at'] = null; // owed a bell (see notifyPendingRecipients)
+            }
 
             $row ? $row->update($attributes) : $announcement->recipients()->create($attributes + ['user_id' => $userId]);
         }
@@ -347,7 +771,7 @@ class AnnouncementService
 
     public function showForUser(Announcement $announcement, int $userId): Announcement
     {
-        $announcement->load(AnnouncementPollService::eagerLoadsFor($userId));
+        $announcement->load(AnnouncementPollService::eagerLoadsFor($userId) + AnnouncementQuestionService::eagerLoadsFor($userId));
 
         return $this->withPoll($announcement, $userId);
     }
@@ -364,9 +788,15 @@ class AnnouncementService
     public function getUnseenForUser(int $userId): Collection
     {
         return $this->liveForUserQuery($userId)
-            ->whereDoesntHave('userStates', function ($q) use ($userId) {
-                $q->where('user_id', $userId)
-                    ->whereNotNull('seen_at');
+            // Not seen yet, or seen but its required question not answered yet.
+            ->where(function ($q) use ($userId) {
+                $q->whereDoesntHave('userStates', function ($s) use ($userId) {
+                    $s->where('user_id', $userId)
+                        ->whereNotNull('seen_at');
+                })->orWhereHas('question', function ($question) use ($userId) {
+                    $question->where('required', true)
+                        ->whereDoesntHave('answers', fn ($a) => $a->where('user_id', $userId));
+                });
             })
             ->orderByDesc('is_pinned')
             ->orderBy('created_at', 'asc')
@@ -392,22 +822,21 @@ class AnnouncementService
         $ids = array_unique(array_map('intval', $announcementIds));
 
         // A post this user may not see does not exist for them.
-        abort_unless(Announcement::query()->visibleTo($userId)->whereIn('id', $ids)->count() === count($ids), 404);
+        abort_unless(Announcement::query()->openableBy($userId)->whereIn('id', $ids)->count() === count($ids), 404);
 
-        foreach ($announcementIds as $announcementId) {
-            $id = is_numeric($announcementId) ? (int) $announcementId : 0;
+        // Only live posts are marked: "seen" on a scheduled post would keep it
+        // out of this user's popup once it starts. Others are skipped quietly,
+        // so one post ending mid-request doesn't fail the whole batch.
+        $live = Announcement::query()->live()->whereIn('id', $ids)->pluck('id');
 
-            if ($id > 0) {
-                $this->markSeen($userId, $id);
-            }
+        foreach ($live as $id) {
+            $this->markSeen($userId, (int) $id);
         }
     }
 
     /** Active posts inside their date window, with what a user list needs. */
     private function liveForUserQuery(int $userId)
     {
-        $now = now();
-
         return Announcement::query()
             ->with([
                 'userStates' => function ($q) use ($userId) {
@@ -420,17 +849,10 @@ class AnnouncementService
                 $q->where('user_id', $userId);
             }])
             ->with(AnnouncementPollService::eagerLoadsFor($userId))
+            ->with(AnnouncementQuestionService::eagerLoadsFor($userId))
             ->with('mentionedUsers:id,name')
             ->visibleTo($userId)
-            ->where('is_active', true)
-            ->where(function ($q) use ($now) {
-                $q->whereNull('starts_at')
-                    ->orWhere('starts_at', '<=', $now);
-            })
-            ->where(function ($q) use ($now) {
-                $q->whereNull('ends_at')
-                    ->orWhere('ends_at', '>=', $now);
-            });
+            ->live();
     }
 
     private function decorateForUser(Announcement $announcement, int $userId): void
@@ -462,12 +884,22 @@ class AnnouncementService
         $announcement->unsetRelation('poll');
         $announcement->setAttribute('poll', $poll ? $this->pollService->present($poll, $userId, $fullResults) : null);
 
+        $question = $announcement->relationLoaded('question') ? $announcement->question : $announcement->question()->first();
+
+        $announcement->unsetRelation('question');
+        $announcement->setAttribute('question', $question ? $this->questionService->present($question, $userId, $fullResults) : null);
+
         return $announcement;
     }
 
     /** Only people newly mentioned in the text; never an empty list (that would mean "everyone"). */
     private function notifyMentioned(Announcement $announcement, array $userIds, int $authorId): void
     {
+        // A "users" post: only mentioned people who can open it.
+        if ($announcement->targeted && $userIds !== []) {
+            $userIds = $announcement->currentRecipients()->whereIn('user_id', $userIds)->pluck('user_id')->map(fn ($id) => (int) $id)->all();
+        }
+
         if ($userIds === []) {
             return;
         }
@@ -518,6 +950,10 @@ class AnnouncementService
                 'color_end' => $announcement->color_end,
             ],
             userIds: $userIds,
+            // An "everyone" post whose author left themselves out.
+            exceptUserIds: !$announcement->targeted && !$announcement->include_author && $announcement->created_by !== null
+                ? [(int) $announcement->created_by]
+                : [],
         ))->afterCommit();
     }
 }

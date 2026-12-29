@@ -3,11 +3,14 @@
 namespace App\Services\EventConsume\Handlers;
 
 use App\Models\UserStoreRole;
+use App\Services\EventConsume\Concerns\SyncsRoleAudiences;
 use App\Services\EventConsume\EventHandlerInterface;
 use Illuminate\Support\Facades\DB;
 
 class UserStoreRoleRemovedHandler implements EventHandlerInterface
 {
+    use SyncsRoleAudiences;
+
     public function handle(array $event): void
     {
         // Best case: assignment_id is present (points to the same id we store)
@@ -31,11 +34,15 @@ class UserStoreRoleRemovedHandler implements EventHandlerInterface
 
         // If we have assignment_id, delete by primary key (idempotent)
         if ($assignmentId > 0) {
+            $owner = (int) UserStoreRole::query()->whereKey($assignmentId)->value('user_id');
+
             DB::transaction(function () use ($assignmentId) {
                 UserStoreRole::query()
                     ->whereKey($assignmentId)
                     ->delete();
             });
+
+            $this->syncRoleAudiences($owner ?: $userId);
 
             return;
         }
@@ -69,6 +76,8 @@ class UserStoreRoleRemovedHandler implements EventHandlerInterface
             // ✅ delete instead of disabling
             $q->delete();
         });
+
+        $this->syncRoleAudiences($userId);
     }
 
     private function asInt(mixed $v): int

@@ -10,6 +10,10 @@ use App\Services\EventConsume\EventHandlerInterface;
  * notifications.v1.announcement.upsert - one targeted announcement per
  * (source, source_ref), e.g. a course. Repeats add recipients to the same one;
  * `version` (ms since epoch) orders them, `notify` (default true) sends the bell.
+ *
+ * `audience` (default "users"): "everyone" shows it to all - a public course -
+ * and rings everyone once when it turns so (with `notify`). Its recipients
+ * are still kept, so going back to "users" shows it to them again.
  */
 class AnnouncementUpsertHandler implements EventHandlerInterface
 {
@@ -36,6 +40,12 @@ class AnnouncementUpsertHandler implements EventHandlerInterface
             }
         }
 
+        $audience = data_get($data, 'audience', 'users');
+
+        if (!in_array($audience, ['users', 'everyone'], true)) {
+            throw new \Exception('AnnouncementUpsertHandler: data.audience must be "users" or "everyone"');
+        }
+
         $notify = data_get($data, 'notify', true);
 
         if (!is_bool($notify)) {
@@ -53,6 +63,7 @@ class AnnouncementUpsertHandler implements EventHandlerInterface
             'source_ref' => (string) $data['source_ref'],
             'version' => AnnouncementRemoveRecipientsHandler::version($data),
             'notify' => $notify,
+            'audience' => $audience,
             'type' => data_get($data, 'type'),
             'title' => (string) $data['title'],
             'body' => data_get($data, 'body'),
