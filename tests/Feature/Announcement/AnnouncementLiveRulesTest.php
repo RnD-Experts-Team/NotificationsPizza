@@ -182,7 +182,7 @@ class AnnouncementLiveRulesTest extends TestCase
         $this->putJson("/api/announcements/{$id}", ['is_active' => true], $this->headers())->assertOk();
 
         $this->assertSame([9, 10], $this->bells('announcement.created'));
-        $this->assertSame([9], $this->bells('announcement.updated'), 'Dana already had it: an "updated" bell, not a second "new"');
+        $this->assertSame([], $this->bells('announcement.updated'), 'Dana already had it, and turning it on changes no content: no bell');
     }
 
     public function test_notify_false_people_are_not_belled_when_the_post_is_turned_back_on(): void

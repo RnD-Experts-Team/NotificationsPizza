@@ -179,6 +179,41 @@ class AnnouncementScheduledNotificationTest extends TestCase
         $this->assertSame([9, 10], $this->bells('announcement.updated'));
     }
 
+    public function test_only_a_content_edit_rings_the_update_bell(): void
+    {
+        $id = $this->create([]);
+
+        // Not content: silent.
+        $this->putJson("/api/announcements/{$id}", [
+            'is_pinned' => true, 'color_start' => '#ff0000', 'type' => 'urgent',
+            'settings' => ['comments_enabled' => false], 'ends_at' => '2027-01-31 00:00:00',
+            'action_label' => 'Open', 'action_url' => '/x',
+            'question' => ['text' => 'How are you today?'],
+        ], $this->headers())->assertOk();
+        // Sending the same title/body again isn't a change either.
+        $this->putJson("/api/announcements/{$id}", ['title' => 'Hello', 'body' => 'World'], $this->headers())->assertOk();
+        $this->assertSame([], $this->bells('announcement.updated'));
+
+        // The message: everyone.
+        $this->putJson("/api/announcements/{$id}", ['body' => 'World, edited'], $this->headers())->assertOk();
+        $this->assertSame([9, 10], $this->bells('announcement.updated'));
+    }
+
+    public function test_adding_or_removing_a_file_is_a_content_edit(): void
+    {
+        $id = $this->create([]);
+        $post = \App\Models\Announcement::find($id);
+        $file = $post->attachments()->forceCreate(['path' => 'announcements/documents/a.pdf', 'name' => 'a.pdf', 'mime_type' => 'application/pdf', 'size_bytes' => 10, 'position' => 0]);
+
+        // Only the "download required" flag: silent.
+        $this->putJson("/api/announcements/{$id}", ['attachments' => [['id' => $file->id, 'download_required' => true]]], $this->headers())->assertOk();
+        $this->assertSame([], $this->bells('announcement.updated'));
+
+        // Removing it: everyone.
+        $this->putJson("/api/announcements/{$id}", ['attachments' => []], $this->headers())->assertOk();
+        $this->assertSame([9, 10], $this->bells('announcement.updated'));
+    }
+
     public function test_a_post_that_ended_before_it_was_ever_live_is_never_announced(): void
     {
         $this->create(['starts_at' => '2026-12-24 09:00:00', 'ends_at' => '2026-12-24 10:00:00']);
