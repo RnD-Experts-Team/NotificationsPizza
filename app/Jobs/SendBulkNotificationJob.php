@@ -18,7 +18,8 @@ class SendBulkNotificationJob implements ShouldQueue
         public array $channels,
         public array $payload,
         public ?array $userIds = null,
-
+        /** Never these users (e.g. an "everyone" post's author who left themselves out). */
+        public array $exceptUserIds = [],
     ) {
     }
 
@@ -28,6 +29,11 @@ class SendBulkNotificationJob implements ShouldQueue
 
         if (is_array($this->userIds) && !empty($this->userIds)) {
             $query->whereIn('id', $this->userIds);
+        }
+
+        // `??`: a job queued before this property existed has it unset.
+        if (($this->exceptUserIds ?? []) !== []) {
+            $query->whereNotIn('id', $this->exceptUserIds);
         }
 
         $query->chunkById(100, function ($users) use ($notificationService) {
