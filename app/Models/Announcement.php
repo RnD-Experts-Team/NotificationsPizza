@@ -32,6 +32,7 @@ class Announcement extends Model
         'is_pinned',
         'targeted',
         'role_audience',
+        'include_author',
         'action_label',
         'action_url',
         'source',
@@ -53,6 +54,7 @@ class Announcement extends Model
         'is_pinned' => 'boolean',
         'targeted' => 'boolean',
         'role_audience' => 'boolean',
+        'include_author' => 'boolean',
         'starts_at' => 'datetime',
         'ends_at' => 'datetime',
         'notified_at' => 'datetime',
@@ -299,16 +301,29 @@ class Announcement extends Model
         return $this->source !== null;
     }
 
-    /** Everyone sees an untargeted post; a targeted one only its recipients. */
+    /** In this user's feed: an untargeted post, or a targeted one they're a recipient of. */
     public function scopeVisibleTo(Builder $query, int $userId): Builder
     {
         return $query->where(fn (Builder $q) => $q->where('targeted', false)
             ->orWhereHas('currentRecipients', fn (Builder $r) => $r->where('user_id', $userId)));
     }
 
+    /**
+     * May open it (the post page, comments, likes, answers): its audience, and
+     * always its author, even when they left themselves out of it
+     * (`include_author` off: then it's just not in their feed).
+     */
     public function isVisibleTo(int $userId): bool
     {
-        return !$this->targeted || $this->currentRecipients()->where('user_id', $userId)->exists();
+        return !$this->targeted
+            || $this->created_by === $userId
+            || $this->currentRecipients()->where('user_id', $userId)->exists();
+    }
+
+    /** What isVisibleTo() allows, as a query: visibleTo() + the author's own posts. */
+    public function scopeOpenableBy(Builder $query, int $userId): Builder
+    {
+        return $query->where(fn (Builder $q) => $q->visibleTo($userId)->orWhere('created_by', $userId));
     }
 
     public function userStates(): HasMany

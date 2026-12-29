@@ -11,8 +11,8 @@ use Illuminate\Contracts\Validation\Validator;
  * Who a post is for: `audience` "everyone" (default), "users" with
  * `recipient_user_ids` = the full list of picked people, or "roles" with
  * `recipient_roles` (+ optional `recipient_store_ids`, empty = all stores).
- * The post's author is always added by the service, so they never need to
- * pick themselves.
+ * The post's author is added by the service unless `include_author` is
+ * false (default true), so they never need to pick themselves.
  */
 trait ValidatesAudience
 {
@@ -30,13 +30,14 @@ trait ValidatesAudience
             'recipient_roles.*' => ['string', 'max:100', 'distinct'],
             'recipient_store_ids' => ['sometimes', 'nullable', 'array', 'max:'.self::MAX_STORES],
             'recipient_store_ids.*' => ['string', 'max:50', 'distinct'],
+            'include_author' => ['sometimes', 'boolean'],
         ];
     }
 
     /** `$existing`: the post being edited, null when creating. */
     protected function validateAudience(Validator $validator, ?Announcement $existing): void
     {
-        $sentAudience = $this->hasAny(['audience', 'recipient_user_ids', 'recipient_roles', 'recipient_store_ids']);
+        $sentAudience = $this->hasAny(['audience', 'recipient_user_ids', 'recipient_roles', 'recipient_store_ids', 'include_author']);
 
         if ($existing?->source !== null && $sentAudience) {
             $validator->errors()->add('audience', 'This announcement is managed by Courses: its audience can\'t be changed here.');
