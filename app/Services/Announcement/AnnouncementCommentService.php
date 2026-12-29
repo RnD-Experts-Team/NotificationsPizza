@@ -122,6 +122,30 @@ class AnnouncementCommentService
             ));
         }
 
+        // The post's author, on every comment and reply — unless they wrote it,
+        // or already got a bell for it above (mentioned, or it's their comment
+        // being replied to). Course posts have no author.
+        $postAuthor = $announcement->created_by !== null ? (int) $announcement->created_by : null;
+
+        if ($postAuthor !== null && $postAuthor !== $userId && $postAuthor !== $parentAuthor && !in_array($postAuthor, $mentioned, true)) {
+            $name = $comment->user?->name ?? 'Someone';
+
+            dispatch(new SendBulkNotificationJob(
+                channels: (array) config('services.announcements.mentions.notify_channels', ['web']),
+                payload: [
+                    'type' => 'announcement.comment.new',
+                    'title' => $parent ? "{$name} replied to a comment on your announcement" : "{$name} commented on your announcement",
+                    'body' => Str::limit((string) $comment->body, 120),
+                    'action_url' => "/announcements/{$announcement->id}?comment={$comment->id}",
+                    'announcement_id' => $announcement->id,
+                    'comment_id' => $comment->id,
+                    'parent_id' => $comment->parent_id,
+                    'commented_by' => ['id' => $userId, 'name' => $comment->user?->name],
+                ],
+                userIds: [$postAuthor],
+            ));
+        }
+
         return $comment->exposeMentions();
     }
 

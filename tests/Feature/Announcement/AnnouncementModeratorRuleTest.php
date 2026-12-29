@@ -72,4 +72,16 @@ class AnnouncementModeratorRuleTest extends TestCase
         $this->deleteAsAdmin($comment)->assertOk();
         $this->assertModelMissing($comment);
     }
+
+    public function test_the_recipients_list_is_refused_when_pizzasys_has_no_rule(): void
+    {
+        $this->fakePizzasys('no-rule-allowed');
+        User::create(['id' => 9, 'name' => 'Dana', 'email' => 'dana@example.com']);
+        $announcement = Announcement::create(['title' => 'A', 'body' => 'B', 'targeted' => true]);
+
+        $this->getJson("/api/announcements/{$announcement->id}/recipients", [
+            'Authorization' => 'Bearer 1|test-token',
+            'Accept' => 'application/json',
+        ])->assertForbidden();
+    }
 }

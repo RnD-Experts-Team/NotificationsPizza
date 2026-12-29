@@ -30,7 +30,8 @@ class AnnouncementCommentController extends Controller
     public function store(StoreAnnouncementCommentRequest $request, Announcement $announcement): JsonResponse
     {
         $userId = (int) $request->user()->id;
-        abort_unless($announcement->isVisibleTo($userId), 404);
+        // Not on a scheduled / turned-off / ended post: nobody can open it.
+        abort_unless($announcement->isLiveFor($userId), 404);
 
         $comment = $this->service->create($announcement, $userId, $request->validated());
 
@@ -80,7 +81,7 @@ class AnnouncementCommentController extends Controller
     public function toggleLike(Request $request, AnnouncementComment $comment): JsonResponse
     {
         $userId = (int) $request->user()->id;
-        abort_unless($comment->announcement->isVisibleTo($userId), 404);
+        abort_unless($comment->announcement->isLiveFor($userId), 404);
         abort_unless($comment->announcement->setting('likes_enabled'), 403, 'Likes are turned off for this announcement.');
 
         return response()->json($comment->toggleLike($userId));

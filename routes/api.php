@@ -1,10 +1,12 @@
 <?php
 
+use App\Http\Controllers\AnnouncementAudienceController;
 use App\Http\Controllers\AnnouncementCommentController;
 use App\Http\Controllers\AnnouncementController;
 use App\Http\Controllers\AnnouncementMediaController;
 use App\Http\Controllers\AnnouncementMentionController;
 use App\Http\Controllers\AnnouncementPollController;
+use App\Http\Controllers\AnnouncementQuestionController;
 use App\Http\Controllers\AnnouncementReportController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\NotificationController;
@@ -52,6 +54,11 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     // The @ picker searches on every keystroke, so it gets the polling tier.
     Route::get('/mentions/users', [AnnouncementMentionController::class, 'users'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
 
+    // Composer pickers for a "roles" post — pizzasys rules: same roles as
+    // editing. Above /{announcement}, like reports.
+    Route::get('/audience/roles', [AnnouncementAudienceController::class, 'roles']);
+    Route::get('/audience/stores', [AnnouncementAudienceController::class, 'stores']);
+
     // Admin reports. Admin-only through a pizzasys rule on
     // /announcements/reports/* — must stay above /{announcement}, or
     // "reports" would be read as an announcement id.
@@ -62,6 +69,8 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     });
 
     Route::get('/{announcement}', [AnnouncementController::class, 'show']);
+    // Names of a "users" post's people — pizzasys rule: same roles as editing.
+    Route::get('/{announcement}/recipients', [AnnouncementController::class, 'recipients']);
     Route::put('/{announcement}', [AnnouncementController::class, 'update']);
     Route::delete('/{announcement}', [AnnouncementController::class, 'destroy']);
     Route::post('/{announcement}/like', [AnnouncementController::class, 'toggleLike']);
@@ -72,6 +81,9 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     Route::put('/{announcement}/poll/vote', [AnnouncementPollController::class, 'vote']);
     Route::delete('/{announcement}/poll/vote', [AnnouncementPollController::class, 'retract']);
     Route::get('/{announcement}/poll/voters', [AnnouncementPollController::class, 'voters']);
+
+    // Question: PUT creates or edits the caller's answer (it's required, so no delete).
+    Route::put('/{announcement}/question/answer', [AnnouncementQuestionController::class, 'answer']);
 });
 
 Route::middleware(['throttle:api', 'auth.token.store'])->prefix('notifications')->group(function () {
@@ -79,4 +91,7 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('notifications')
     Route::get('/unread', [NotificationController::class, 'unread'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
     Route::post('/read-all', [NotificationController::class, 'markAllAsRead']);
     Route::post('/{id}/read', [NotificationController::class, 'markAsRead']);
+    // Browser push: save this browser's Firebase token / remove it on logout.
+    Route::post('/push-tokens', [\App\Http\Controllers\WebPushTokenController::class, 'store']);
+    Route::delete('/push-tokens', [\App\Http\Controllers\WebPushTokenController::class, 'destroy']);
 });

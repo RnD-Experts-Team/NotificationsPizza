@@ -3,11 +3,13 @@
 namespace App\Models;
 
 use App\Services\Announcement\AnnouncementMediaService;
+use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\Date;
 
 class Announcement extends Model
 {
@@ -29,6 +31,8 @@ class Announcement extends Model
         'ends_at',
         'is_pinned',
         'targeted',
+        'role_audience',
+        'include_author',
         'action_label',
         'action_url',
         'source',
@@ -49,8 +53,11 @@ class Announcement extends Model
         'is_active' => 'boolean',
         'is_pinned' => 'boolean',
         'targeted' => 'boolean',
+        'role_audience' => 'boolean',
+        'include_author' => 'boolean',
         'starts_at' => 'datetime',
         'ends_at' => 'datetime',
+        'notified_at' => 'datetime',
         'media_width' => 'integer',
         'media_height' => 'integer',
         'media_duration_seconds' => 'integer',
@@ -61,11 +68,19 @@ class Announcement extends Model
         'source',
         'source_ref',
         'source_version',
+        'notified_at',
+        'role_audience',
+        'roleTargets',
+        'storeTargets',
     ];
 
     protected $appends = [
         'media_url',
         'media_poster_url',
+        'audience',
+        'audience_locked',
+        'audience_roles',
+        'audience_store_ids',
     ];
 
     /** Every response and every setting() check needs them. */
@@ -73,6 +88,9 @@ class Announcement extends Model
         'settings',
         'attachments',
         'author:id,name',
+        // A "roles" post's roles and stores (2 small queries per list).
+        'roleTargets:id,announcement_id,role_name',
+        'storeTargets:id,announcement_id,store_id',
     ];
 
     /**
@@ -126,6 +144,45 @@ class Announcement extends Model
             && ($this->ends_at === null || $this->ends_at->gte($now));
     }
 
+    /** The query form of isLive(). */
+    public function scopeLive(Builder $query): Builder
+    {
+        $now = now();
+
+        return $query->where('is_active', true)
+            ->where(fn (Builder $q) => $q->whereNull('starts_at')->orWhere('starts_at', '<=', $now))
+            ->where(fn (Builder $q) => $q->whereNull('ends_at')->orWhere('ends_at', '>=', $now));
+    }
+
+    /**
+     * Live and meant for this user: only then may they react to it (comment,
+     * like, mark it seen). A scheduled, turned-off or ended post doesn't exist
+     * for them yet, so a comment there would bell @mentioned people about a
+     * post they can't open.
+     */
+    public function isLiveFor(int $userId): bool
+    {
+        return $this->isLive() && $this->isVisibleTo($userId);
+    }
+
+    /**
+     * Every date is stored in UTC. Laravel on its own keeps the clock time and
+     * drops the offset ("12:00+03:00" would be saved as 12:00 UTC, 3 hours
+     * late); here the time is converted first (→ 09:00 UTC).
+     */
+    public function fromDateTime($value)
+    {
+        if (is_string($value) && $value !== '' && !is_numeric($value)) {
+            $value = Date::parse($value);
+        }
+
+        if ($value instanceof DateTimeInterface) {
+            $value = Date::instance($value)->utc();
+        }
+
+        return parent::fromDateTime($value);
+    }
+
     /**
      * Computed from the stored `media_path` (a disk-relative path for our
      * own uploads, or an external GIF-provider URL passed through as-is) —
@@ -156,16 +213,125 @@ class Announcement extends Model
         return $this->recipients()->whereNull('removed_at');
     }
 
-    /** Everyone sees an untargeted post; a targeted one only its recipients. */
+    /**
+     * "everyone"; "users" = only its recipients (picked people, or a course's);
+     * "roles" = only its recipients too, but the server fills them from its
+     * roles / stores and keeps them up to date (AnnouncementService).
+     */
+    public function getAudienceAttribute(): string
+    {
+        if (!$this->targeted) {
+            return 'everyone';
+        }
+
+        return $this->role_audience ? 'roles' : 'users';
+    }
+
+    /** A "roles" post's roles. */
+    public function roleTargets(): HasMany
+    {
+        return $this->hasMany(AnnouncementAudienceRole::class);
+    }
+
+    /** The stores a "roles" post is limited to (none = all stores). */
+    public function storeTargets(): HasMany
+    {
+        return $this->hasMany(AnnouncementAudienceStore::class);
+    }
+
+    /** `audience_roles` in responses: the role names, null unless a "roles" post. */
+    public function getAudienceRolesAttribute(): ?array
+    {
+        return $this->role_audience ? $this->roleTargets->pluck('role_name')->sort()->values()->all() : null;
+    }
+
+    /** `audience_store_ids` in responses: [] = all stores, null unless a "roles" post. */
+    public function getAudienceStoreIdsAttribute(): ?array
+    {
+        return $this->role_audience ? $this->storeTargets->pluck('store_id')->sort()->values()->all() : null;
+    }
+
+    /**
+     * Makes this a "roles" post with exactly these roles and stores (only
+     * what changed is written). Doesn't touch its recipients.
+     *
+     * @param string[] $roles
+     * @param string[] $storeIds
+     */
+    public function setRoleAudience(array $roles, array $storeIds): void
+    {
+        $this->update(['targeted' => true, 'role_audience' => true]);
+        $this->syncTargets($this->roleTargets(), 'role_name', $roles);
+        $this->syncTargets($this->storeTargets(), 'store_id', $storeIds);
+        $this->load(['roleTargets:id,announcement_id,role_name', 'storeTargets:id,announcement_id,store_id']);
+    }
+
+    /** No longer a "roles" post: its roles and stores go. */
+    public function clearRoleAudience(): void
+    {
+        if ($this->role_audience) {
+            $this->update(['role_audience' => false]);
+        }
+
+        $this->roleTargets()->delete();
+        $this->storeTargets()->delete();
+        $this->setRelation('roleTargets', $this->newCollection())->setRelation('storeTargets', $this->newCollection());
+    }
+
+    private function syncTargets(HasMany $relation, string $column, array $values): void
+    {
+        $values = array_values(array_unique(array_map('strval', $values)));
+        $relation->clone()->whereNotIn($column, $values)->delete();
+        $have = $relation->clone()->pluck($column)->all();
+
+        foreach (array_diff($values, $have) as $value) {
+            $relation->create([$column => $value]);
+        }
+    }
+
+    /** Posts whose audience follows roles. */
+    public function scopeRoleAudience(Builder $query): Builder
+    {
+        return $query->where('targeted', true)->where('role_audience', true);
+    }
+
+    /** A Courses post: its audience comes from Courses and can't be edited here. */
+    public function getAudienceLockedAttribute(): bool
+    {
+        return $this->source !== null;
+    }
+
+    /**
+     * In this user's feed: an untargeted post (unless it's theirs and they left
+     * themselves out), or a targeted one they're a recipient of.
+     */
     public function scopeVisibleTo(Builder $query, int $userId): Builder
     {
-        return $query->where(fn (Builder $q) => $q->where('targeted', false)
+        return $query->where(fn (Builder $q) => $q
+            ->where(fn (Builder $everyone) => $everyone->where('targeted', false)
+                // An "everyone" post whose author left themselves out (`include_author` off).
+                ->where(fn (Builder $a) => $a->where('include_author', true)
+                    ->orWhereNull('created_by')
+                    ->orWhere('created_by', '!=', $userId)))
             ->orWhereHas('currentRecipients', fn (Builder $r) => $r->where('user_id', $userId)));
     }
 
+    /**
+     * May open it (the post page, comments, likes, answers): its audience, and
+     * always its author, even when they left themselves out of it
+     * (`include_author` off: then it's just not in their feed).
+     */
     public function isVisibleTo(int $userId): bool
     {
-        return !$this->targeted || $this->currentRecipients()->where('user_id', $userId)->exists();
+        return !$this->targeted
+            || $this->created_by === $userId
+            || $this->currentRecipients()->where('user_id', $userId)->exists();
+    }
+
+    /** What isVisibleTo() allows, as a query: visibleTo() + the author's own posts. */
+    public function scopeOpenableBy(Builder $query, int $userId): Builder
+    {
+        return $query->where(fn (Builder $q) => $q->visibleTo($userId)->orWhere('created_by', $userId));
     }
 
     public function userStates(): HasMany
@@ -187,5 +353,11 @@ class Announcement extends Model
     public function poll(): HasOne
     {
         return $this->hasOne(AnnouncementPoll::class);
+    }
+
+    /** The optional written question (required or not — see AnnouncementQuestionService). */
+    public function question(): HasOne
+    {
+        return $this->hasOne(AnnouncementQuestion::class);
     }
 }
