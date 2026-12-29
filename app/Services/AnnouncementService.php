@@ -88,6 +88,7 @@ class AnnouncementService
                 'media_duration_seconds' => $data['media_duration_seconds'] ?? null,
                 'color_start' => $data['color_start'] ?? null,
                 'color_end' => $data['color_end'] ?? null,
+                'include_author' => $data['include_author'] ?? true,
             ]);
 
             // Always a row, so the post keeps today's defaults if they change later.
@@ -126,13 +127,14 @@ class AnnouncementService
     public function update(Announcement $announcement, array $data, int $userId): Announcement
     {
         $contentBefore = $this->contentOf($announcement);
+        $authorToggled = array_key_exists('include_author', $data) && (bool) $data['include_author'] !== $announcement->include_author;
         $previousMediaPath = $announcement->media_path;
         $previousPosterPath = $announcement->media_poster_path;
         $poster = $this->posterAfterUpdate($announcement, $data);
 
         $removedAttachmentPaths = [];
 
-        $mentioned = DB::transaction(function () use ($announcement, $data, $userId, $poster, &$removedAttachmentPaths) {
+        $mentioned = DB::transaction(function () use ($announcement, $data, $userId, $poster, $authorToggled, &$removedAttachmentPaths) {
             $announcement->update([
                 'media_poster_path' => $poster,
                 'type' => $data['type'] ?? $announcement->type,
@@ -152,6 +154,7 @@ class AnnouncementService
                 'media_duration_seconds' => array_key_exists('media_duration_seconds', $data) ? $data['media_duration_seconds'] : $announcement->media_duration_seconds,
                 'color_start' => array_key_exists('color_start', $data) ? $data['color_start'] : $announcement->color_start,
                 'color_end' => array_key_exists('color_end', $data) ? $data['color_end'] : $announcement->color_end,
+                'include_author' => $data['include_author'] ?? $announcement->include_author,
             ]);
 
             if (array_key_exists('settings', $data)) {
@@ -171,10 +174,13 @@ class AnnouncementService
             }
 
             if (array_intersect(['audience', 'recipient_user_ids', 'recipient_roles', 'recipient_store_ids'], array_keys($data)) !== []) {
-                $this->updateAudience($announcement, $data);
+                $this->updateAudience($announcement, $data, $authorToggled);
             } elseif ($announcement->audience === 'roles') {
                 // Catch up with role changes made while it had ended.
                 $this->syncRecipients($announcement, $this->roleAudienceUserIds($announcement), alreadyBelled: false);
+            } elseif ($announcement->audience === 'users' && $authorToggled) {
+                // The same people, with or without the author.
+                $this->syncRecipients($announcement, $this->pickedUserIds($announcement), alreadyBelled: false);
             }
 
             // Sent = the full list for the edited text; left out = unchanged.
@@ -234,7 +240,7 @@ class AnnouncementService
      * switched from an "everyone" post that was already announced got its bell
      * then, so they aren't belled again.
      */
-    private function updateAudience(Announcement $announcement, array $data): void
+    private function updateAudience(Announcement $announcement, array $data, bool $authorToggled): void
     {
         $audience = $data['audience'] ?? $announcement->audience;
 
@@ -256,6 +262,8 @@ class AnnouncementService
 
             if (array_key_exists('recipient_user_ids', $data)) {
                 $this->syncRecipients($announcement, (array) $data['recipient_user_ids'], alreadyBelled: $alreadyBelled);
+            } elseif ($authorToggled) {
+                $this->syncRecipients($announcement, $this->pickedUserIds($announcement), alreadyBelled: $alreadyBelled);
             }
 
             return;
@@ -267,6 +275,21 @@ class AnnouncementService
             array_key_exists('recipient_store_ids', $data) ? (array) ($data['recipient_store_ids'] ?? []) : (array) $announcement->audience_store_ids,
         );
         $this->syncRecipients($announcement, $this->roleAudienceUserIds($announcement), alreadyBelled: $alreadyBelled);
+    }
+
+    /**
+     * A "users" post's picked people: its current recipients but its author
+     * (added or left out by `include_author`, never picked).
+     *
+     * @return int[]
+     */
+    private function pickedUserIds(Announcement $announcement): array
+    {
+        return $announcement->currentRecipients()
+            ->when($announcement->created_by !== null, fn ($q) => $q->where('user_id', '!=', $announcement->created_by))
+            ->pluck('user_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
     }
 
     /**
@@ -289,7 +312,7 @@ class AnnouncementService
      * from, every "roles" post that hasn't ended, as their roles now say. A
      * person added to a post that was already announced gets its bell now if
      * it is live (otherwise when it goes live / at its start time). The
-     * author is never removed.
+     * author follows `include_author`, not their roles.
      */
     public function syncRoleAudiencesForUser(int $userId): void
     {
@@ -304,6 +327,10 @@ class AnnouncementService
                 ->whereHas('roleTargets', fn ($r) => $r->whereIn('role_name', $roles))
                 ->orWhereHas('currentRecipients', fn ($r) => $r->where('user_id', $userId)))
             ->each(function (Announcement $announcement) use ($userId) {
+                if ($userId === $announcement->created_by) {
+                    return;
+                }
+
                 $matches = $this->roleResolver
                     ->usersQuery((array) $announcement->audience_roles, (array) ($announcement->audience_store_ids ?? []))
                     ->whereKey($userId)
@@ -321,14 +348,15 @@ class AnnouncementService
                     if ($announcement->notified_at !== null) {
                         $this->notifyPendingRecipients($announcement);
                     }
-                } elseif (!$matches && $isRecipient && $userId !== (int) $announcement->created_by) {
+                } elseif (!$matches && $isRecipient) {
                     $row->update(['removed_at' => now(), 'version' => $version]);
                 }
             });
     }
 
     /**
-     * Makes the post's current recipients exactly `$userIds` plus its author.
+     * Makes the post's current recipients exactly `$userIds`, plus its author
+     * if `include_author` (else without them, even if picked or in a role).
      * New people are owed the "new announcement" bell (recipient notified_at
      * null, sent by notifyPendingRecipients while the post is live), unless
      * `$alreadyBelled`. The author never gets a bell for their own post.
@@ -342,8 +370,12 @@ class AnnouncementService
         $author = $announcement->created_by !== null ? (int) $announcement->created_by : null;
         $ids = array_values(array_unique(array_merge(
             array_map('intval', $userIds),
-            $author !== null ? [$author] : [],
+            $author !== null && $announcement->include_author ? [$author] : [],
         )));
+
+        if ($author !== null && !$announcement->include_author) {
+            $ids = array_values(array_diff($ids, [$author]));
+        }
 
         $version = (int) now()->getTimestampMs();
         $rows = $announcement->recipients()->get()->keyBy('user_id');
@@ -790,7 +822,7 @@ class AnnouncementService
         $ids = array_unique(array_map('intval', $announcementIds));
 
         // A post this user may not see does not exist for them.
-        abort_unless(Announcement::query()->visibleTo($userId)->whereIn('id', $ids)->count() === count($ids), 404);
+        abort_unless(Announcement::query()->openableBy($userId)->whereIn('id', $ids)->count() === count($ids), 404);
 
         // Only live posts are marked: "seen" on a scheduled post would keep it
         // out of this user's popup once it starts. Others are skipped quietly,
