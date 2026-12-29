@@ -301,10 +301,18 @@ class Announcement extends Model
         return $this->source !== null;
     }
 
-    /** In this user's feed: an untargeted post, or a targeted one they're a recipient of. */
+    /**
+     * In this user's feed: an untargeted post (unless it's theirs and they left
+     * themselves out), or a targeted one they're a recipient of.
+     */
     public function scopeVisibleTo(Builder $query, int $userId): Builder
     {
-        return $query->where(fn (Builder $q) => $q->where('targeted', false)
+        return $query->where(fn (Builder $q) => $q
+            ->where(fn (Builder $everyone) => $everyone->where('targeted', false)
+                // An "everyone" post whose author left themselves out (`include_author` off).
+                ->where(fn (Builder $a) => $a->where('include_author', true)
+                    ->orWhereNull('created_by')
+                    ->orWhere('created_by', '!=', $userId)))
             ->orWhereHas('currentRecipients', fn (Builder $r) => $r->where('user_id', $userId)));
     }
 

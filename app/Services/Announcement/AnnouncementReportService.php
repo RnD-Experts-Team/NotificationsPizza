@@ -359,13 +359,21 @@ class AnnouncementReportService
             ->orderBy('qa.id');
     }
 
-    /** Who the post was for: its current recipients if targeted, else everyone; narrowed to filters.store_id. */
+    /**
+     * Who the post was for: its current recipients if targeted, else everyone
+     * (without the author if they left themselves out); narrowed to filters.store_id.
+     */
     private function audience(Announcement $announcement, array $filters)
     {
-        return $this->storeUsers($filters)->when(
-            $announcement->targeted,
-            fn ($q) => $q->whereIn('users.id', $announcement->currentRecipients()->select('user_id')),
-        );
+        return $this->storeUsers($filters)
+            ->when(
+                $announcement->targeted,
+                fn ($q) => $q->whereIn('users.id', $announcement->currentRecipients()->select('user_id')),
+            )
+            ->when(
+                !$announcement->targeted && !$announcement->include_author && $announcement->created_by !== null,
+                fn ($q) => $q->where('users.id', '!=', $announcement->created_by),
+            );
     }
 
     /** Everyone, or only the users of filters.store_id. */

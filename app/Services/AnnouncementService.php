@@ -950,6 +950,10 @@ class AnnouncementService
                 'color_end' => $announcement->color_end,
             ],
             userIds: $userIds,
+            // An "everyone" post whose author left themselves out.
+            exceptUserIds: !$announcement->targeted && !$announcement->include_author && $announcement->created_by !== null
+                ? [(int) $announcement->created_by]
+                : [],
         ))->afterCommit();
     }
 }

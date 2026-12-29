@@ -11,8 +11,8 @@ use Illuminate\Contracts\Validation\Validator;
  * Who a post is for: `audience` "everyone" (default), "users" with
  * `recipient_user_ids` = the full list of picked people, or "roles" with
  * `recipient_roles` (+ optional `recipient_store_ids`, empty = all stores).
- * The post's author is added by the service unless `include_author` is
- * false (default true), so they never need to pick themselves.
+ * The post's author is in it unless `include_author` is false (default
+ * true, any audience), so they never need to pick themselves.
  */
 trait ValidatesAudience
 {

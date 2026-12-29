@@ -17,7 +17,7 @@ use Tests\Concerns\FakesAuthServer;
 use Tests\TestCase;
 
 /**
- * `include_author` (default true) on a post for picked people or roles: false
+ * `include_author` (default true) on any post (everyone, people or roles): false
  * = the author isn't one of its recipients (not in their feed, not counted),
  * but they can still open it, see its comments and get its comment bells.
  * The caller (author) is Dana (9).
@@ -186,6 +186,55 @@ class AnnouncementIncludeAuthorTest extends TestCase
             ->assertOk()->assertJsonPath('recipients_count', 1);
 
         $this->assertFalse($this->inFeed(9, $id));
+    }
+
+    public function test_an_everyone_post_can_leave_out_the_author_too(): void
+    {
+        $id = $this->create(['include_author' => false])
+            ->assertCreated()
+            ->assertJsonPath('audience', 'everyone')
+            ->assertJsonPath('include_author', false)
+            ->json('id');
+
+        $this->assertFalse($this->inFeed(9, $id), 'not in the author\'s feed');
+        $this->assertTrue($this->inFeed(10, $id) && $this->inFeed(11, $id), 'everyone else sees it');
+        $this->assertSame([10, 11], $this->bells(), 'everyone is belled but the author');
+
+        $this->getJson('/api/announcements/visible', $this->headers())->assertOk()->assertJsonMissing(['id' => $id]);
+        $this->getJson('/api/announcements/unseen', $this->headers())->assertOk()->assertJsonMissing(['id' => $id]);
+
+        // Still opens it, and the report doesn't count them.
+        $this->getJson("/api/announcements/{$id}", $this->headers())->assertOk();
+        $this->getJson("/api/announcements/reports/{$id}", $this->headers())
+            ->assertOk()->assertJsonPath('summary.audience_count', 2);
+    }
+
+    public function test_an_everyone_post_can_be_turned_off_and_on_in_an_edit(): void
+    {
+        $id = $this->create([])->assertJsonPath('include_author', true)->json('id');
+        $this->assertTrue($this->inFeed(9, $id));
+
+        $this->putJson("/api/announcements/{$id}", ['include_author' => false], $this->headers())
+            ->assertOk()->assertJsonPath('include_author', false);
+        $this->assertFalse($this->inFeed(9, $id));
+        $this->assertTrue($this->inFeed(10, $id));
+
+        $this->putJson("/api/announcements/{$id}", ['include_author' => true], $this->headers())->assertOk();
+        $this->assertTrue($this->inFeed(9, $id));
+        $this->assertSame([], $this->bells('announcement.updated'));
+    }
+
+    public function test_it_is_kept_when_an_everyone_post_changes_audience(): void
+    {
+        $id = $this->create(['include_author' => false])->json('id');
+
+        $this->putJson("/api/announcements/{$id}", ['audience' => 'users', 'recipient_user_ids' => [10]], $this->headers())
+            ->assertOk()->assertJsonPath('recipients_count', 1);
+        $this->assertFalse($this->inFeed(9, $id));
+
+        $this->putJson("/api/announcements/{$id}", ['audience' => 'everyone'], $this->headers())->assertOk();
+        $this->assertFalse($this->inFeed(9, $id));
+        $this->assertTrue($this->inFeed(11, $id));
     }
 
     public function test_it_cannot_be_set_on_a_courses_post(): void
