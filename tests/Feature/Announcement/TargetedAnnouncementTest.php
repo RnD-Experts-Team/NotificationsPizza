@@ -389,7 +389,7 @@ class TargetedAnnouncementTest extends TestCase
         $this->postJson("/api/announcements/{$id}/like", [], $this->headers())->assertNotFound();
         $this->getJson("/api/announcements/{$id}/comments", $this->headers())->assertNotFound();
         $this->postJson("/api/announcements/{$id}/comments", ['body' => 'hi'], $this->headers())->assertNotFound();
-        $this->putJson("/api/announcements/{$id}/poll/vote", ['option_ids' => [1]], $this->headers())->assertNotFound();
+        $this->putJson("/api/announcements/{$id}/polls/1/vote", ['option_ids' => [1]], $this->headers())->assertNotFound();
         $this->postJson('/api/announcements/mark-seen', ['announcement_ids' => [$id]], $this->headers())->assertNotFound();
         $this->assertDatabaseCount('announcement_user_states', 0);
 

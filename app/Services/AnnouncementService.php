@@ -7,8 +7,7 @@ use App\Models\AnnouncementUserState;
 use App\Models\User;
 use App\Models\UserStoreRole;
 use App\Services\Announcement\AnnouncementMediaService;
-use App\Services\Announcement\AnnouncementPollService;
-use App\Services\Announcement\AnnouncementQuestionService;
+use App\Services\Announcement\AnnouncementItemService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -25,8 +24,7 @@ class AnnouncementService
     public function __construct(
         private readonly NotificationService $notificationService,
         private readonly AnnouncementMediaService $mediaService,
-        private readonly AnnouncementPollService $pollService,
-        private readonly AnnouncementQuestionService $questionService,
+        private readonly AnnouncementItemService $itemService,
         private readonly RoleStoreRecipientResolver $roleResolver,
     ) {
     }
@@ -48,8 +46,7 @@ class AnnouncementService
             ->when($userId !== null, fn ($query) => $query->with(['likes' => function ($q) use ($userId) {
                 $q->where('user_id', $userId);
             }]))
-            ->with(AnnouncementPollService::eagerLoadsFor((int) $userId))
-            ->with(AnnouncementQuestionService::eagerLoadsFor((int) $userId))
+            ->with(AnnouncementItemService::eagerLoadsFor((int) $userId))
             ->with('mentionedUsers:id,name')
             ->orderByDesc('is_pinned')
             ->orderByDesc('created_at')
@@ -60,7 +57,7 @@ class AnnouncementService
                     $announcement->makeHidden('likes');
                 }
 
-                return $this->withPoll($announcement, (int) $userId, fullResults: true);
+                return $this->withItems($announcement, (int) $userId, fullResults: true);
             });
     }
 
@@ -96,12 +93,8 @@ class AnnouncementService
 
             $this->syncAttachments($announcement, (array) ($data['attachments'] ?? []));
 
-            if (!empty($data['poll'])) {
-                $this->pollService->save($announcement, $data['poll']);
-            }
-
-            if (!empty($data['question'])) {
-                $this->questionService->save($announcement, $data['question']);
+            if (!empty($data['items'])) {
+                $this->itemService->sync($announcement, $data['items']);
             }
 
             $audience = $data['audience'] ?? 'everyone';
@@ -121,7 +114,7 @@ class AnnouncementService
         // delayed job sends them at its start time. Inactive: when turned on.
         $this->announceIfLive($announcement) || $this->scheduleAnnouncement($announcement);
 
-        return $this->withPoll($this->withRecipientsCount($announcement->refresh()->loadMissing('attachments')), $userId, fullResults: true);
+        return $this->withItems($this->withRecipientsCount($announcement->refresh()->loadMissing('attachments')), $userId, fullResults: true);
     }
 
     public function update(Announcement $announcement, array $data, int $userId): Announcement
@@ -161,12 +154,8 @@ class AnnouncementService
                 $announcement->saveSettings((array) $data['settings']);
             }
 
-            if (array_key_exists('poll', $data)) {
-                $this->pollService->save($announcement, $data['poll']);
-            }
-
-            if (array_key_exists('question', $data)) {
-                $this->questionService->save($announcement, $data['question']);
+            if (array_key_exists('items', $data)) {
+                $this->itemService->sync($announcement, $data['items']);
             }
 
             if (array_key_exists('attachments', $data)) {
@@ -229,7 +218,7 @@ class AnnouncementService
             $this->notifyMentioned($announcement, $mentioned, $userId);
         }
 
-        return $this->withPoll($this->withRecipientsCount($announcement), $userId, fullResults: true);
+        return $this->withItems($this->withRecipientsCount($announcement), $userId, fullResults: true);
     }
 
     /**
@@ -771,9 +760,9 @@ class AnnouncementService
 
     public function showForUser(Announcement $announcement, int $userId): Announcement
     {
-        $announcement->load(AnnouncementPollService::eagerLoadsFor($userId) + AnnouncementQuestionService::eagerLoadsFor($userId));
+        $announcement->load(AnnouncementItemService::eagerLoadsFor($userId));
 
-        return $this->withPoll($announcement, $userId);
+        return $this->withItems($announcement, $userId);
     }
 
     public function getVisibleForUser(int $userId): Collection
@@ -798,15 +787,22 @@ class AnnouncementService
             ->each(fn (Announcement $announcement) => $this->decorateForUser($announcement, $userId));
     }
 
-    /** Would be in this user's popup (snooze aside): not seen yet, or seen but its required question not answered yet. */
+    /**
+     * Would be in this user's popup (snooze aside): not seen yet, or seen but
+     * a required question not answered / a required open poll not voted yet.
+     */
     private function inPopup($query, int $userId)
     {
         return $query->whereDoesntHave('userStates', function ($s) use ($userId) {
             $s->where('user_id', $userId)
                 ->whereNotNull('seen_at');
-        })->orWhereHas('question', function ($question) use ($userId) {
+        })->orWhereHas('questions', function ($question) use ($userId) {
             $question->where('required', true)
                 ->whereDoesntHave('answers', fn ($a) => $a->where('user_id', $userId));
+        })->orWhereHas('polls', function ($poll) use ($userId) {
+            $poll->where('required', true)
+                ->where(fn ($q) => $q->whereNull('closes_at')->orWhere('closes_at', '>', now()))
+                ->whereDoesntHave('votes', fn ($v) => $v->where('user_id', $userId));
         });
     }
 
@@ -921,8 +917,7 @@ class AnnouncementService
             ->with(['likes' => function ($q) use ($userId) {
                 $q->where('user_id', $userId);
             }])
-            ->with(AnnouncementPollService::eagerLoadsFor($userId))
-            ->with(AnnouncementQuestionService::eagerLoadsFor($userId))
+            ->with(AnnouncementItemService::eagerLoadsFor($userId))
             ->with('mentionedUsers:id,name')
             ->visibleTo($userId)
             ->live();
@@ -942,29 +937,25 @@ class AnnouncementService
             $announcement->makeHidden('likes_count');
         }
 
-        $this->withPoll($announcement, $userId);
+        $this->withItems($announcement, $userId);
     }
 
     /**
-     * Replaces raw relations with what the API returns: the per-user poll
-     * view (or null), and `mentions: [{id, name}]`.
+     * Replaces raw relations with what the API returns: the per-user
+     * questions and polls as one ordered `items` list, and `mentions: [{id, name}]`.
      */
-    private function withPoll(Announcement $announcement, int $userId, bool $fullResults = false): Announcement
+    private function withItems(Announcement $announcement, int $userId, bool $fullResults = false): Announcement
     {
         $announcement->exposeMentions();
 
         // `author: {id, name}` only — a refresh() reloads the relation with every column.
         $announcement->setRelation('author', $announcement->author?->setVisible(['id', 'name']));
 
-        $poll = $announcement->relationLoaded('poll') ? $announcement->poll : $announcement->poll()->first();
+        $items = $this->itemService->present($announcement, $userId, $fullResults);
 
-        $announcement->unsetRelation('poll');
-        $announcement->setAttribute('poll', $poll ? $this->pollService->present($poll, $userId, $fullResults) : null);
-
-        $question = $announcement->relationLoaded('question') ? $announcement->question : $announcement->question()->first();
-
-        $announcement->unsetRelation('question');
-        $announcement->setAttribute('question', $question ? $this->questionService->present($question, $userId, $fullResults) : null);
+        $announcement->unsetRelation('questions');
+        $announcement->unsetRelation('polls');
+        $announcement->setAttribute('items', $items);
 
         return $announcement;
     }

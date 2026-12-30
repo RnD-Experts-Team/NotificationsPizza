@@ -21,52 +21,65 @@ class AnnouncementPollTest extends TestCase
         $this->fakeAuthServer();
     }
 
-    /** Creates a post with a poll through the API; returns [announcement id, option ids]. */
+    private function p(array $poll = []): array
+    {
+        return array_merge(['type' => 'poll', 'question' => 'Which day?', 'options' => ['Sun', 'Mon', 'Tue']], $poll);
+    }
+
+    /** Creates a post with a poll through the API; returns [announcement id, option ids, poll id]. */
     private function createPoll(array $poll = []): array
     {
         $response = $this->postJson('/api/announcements', [
             'title' => 'Lunch',
             'body' => 'Vote',
-            'poll' => array_merge(['question' => 'Which day?', 'options' => ['Sun', 'Mon', 'Tue']], $poll),
+            'items' => [$this->p($poll)],
         ], $this->headers())->assertCreated();
 
-        return [$response->json('id'), collect($response->json('poll.options'))->pluck('id')->all()];
+        return [$response->json('id'), collect($response->json('items.0.options'))->pluck('id')->all(), $response->json('items.0.id')];
     }
 
-    private function vote(int $announcementId, array $optionIds)
+    private function pollId(int $announcementId, int $index = 0): int
     {
-        return $this->putJson("/api/announcements/{$announcementId}/poll/vote", ['option_ids' => $optionIds], $this->headers());
+        return (int) AnnouncementPoll::query()->where('announcement_id', $announcementId)->orderBy('position')->orderBy('id')->skip($index)->value('id');
+    }
+
+    private function vote(int $announcementId, array $optionIds, ?int $pollId = null)
+    {
+        $pollId ??= $this->pollId($announcementId);
+
+        return $this->putJson("/api/announcements/{$announcementId}/polls/{$pollId}/vote", ['option_ids' => $optionIds], $this->headers());
     }
 
     private function userView(int $announcementId): array
     {
-        return $this->getJson("/api/announcements/{$announcementId}", $this->headers())->assertOk()->json('poll');
+        return $this->getJson("/api/announcements/{$announcementId}", $this->headers())->assertOk()->json('items.0');
+    }
+
+    private function unseenIds(): array
+    {
+        return collect($this->getJson('/api/announcements/unseen', $this->headers())->assertOk()->json())->pluck('id')->all();
     }
 
     public function test_a_post_can_be_created_with_a_poll_and_defaults(): void
     {
         $this->postJson('/api/announcements', [
             'title' => 'Lunch', 'body' => 'Vote',
-            'poll' => ['question' => 'Which day?', 'options' => ['Sun', 'Mon']],
+            'items' => [['type' => 'poll', 'question' => 'Which day?', 'options' => ['Sun', 'Mon']]],
         ], $this->headers())
             ->assertCreated()
-            ->assertJsonPath('poll.question', 'Which day?')
-            ->assertJsonPath('poll.allow_multiple', false)
-            ->assertJsonPath('poll.min_choices', 1)
-            ->assertJsonPath('poll.max_choices', 1)
-            ->assertJsonPath('poll.show_results', true)
-            ->assertJsonPath('poll.show_results_before_vote', false)
-            ->assertJsonPath('poll.show_voters', false)
-            ->assertJsonPath('poll.allow_vote_change', true)
-            ->assertJsonPath('poll.options.0.label', 'Sun')
-            ->assertJsonPath('poll.options.1.label', 'Mon');
-    }
-
-    public function test_a_post_without_a_poll_has_poll_null(): void
-    {
-        $this->postJson('/api/announcements', ['title' => 'A', 'body' => 'B'], $this->headers())
-            ->assertCreated()
-            ->assertJsonPath('poll', null);
+            ->assertJsonPath('items.0.type', 'poll')
+            ->assertJsonPath('items.0.position', 0)
+            ->assertJsonPath('items.0.required', true)
+            ->assertJsonPath('items.0.question', 'Which day?')
+            ->assertJsonPath('items.0.allow_multiple', false)
+            ->assertJsonPath('items.0.min_choices', 1)
+            ->assertJsonPath('items.0.max_choices', 1)
+            ->assertJsonPath('items.0.show_results', true)
+            ->assertJsonPath('items.0.show_results_before_vote', false)
+            ->assertJsonPath('items.0.show_voters', false)
+            ->assertJsonPath('items.0.allow_vote_change', true)
+            ->assertJsonPath('items.0.options.0.label', 'Sun')
+            ->assertJsonPath('items.0.options.1.label', 'Mon');
     }
 
     public function test_after_vote_hides_counts_until_the_user_votes(): void
@@ -99,8 +112,8 @@ class AnnouncementPollTest extends TestCase
     {
         $this->postJson('/api/announcements', [
             'title' => 'A', 'body' => 'B',
-            'poll' => ['question' => 'Q', 'options' => ['a', 'b'], 'show_results' => false, 'show_results_before_vote' => true],
-        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('poll.show_results_before_vote');
+            'items' => [$this->p(['options' => ['a', 'b'], 'show_results' => false, 'show_results_before_vote' => true])],
+        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('items.0.show_results_before_vote');
     }
 
     public function test_hidden_results_show_once_closed(): void
@@ -120,8 +133,8 @@ class AnnouncementPollTest extends TestCase
 
         $this->getJson('/api/announcements/visible', $this->headers())
             ->assertOk()
-            ->assertJsonPath('0.poll.my_option_ids', [$options[0]])
-            ->assertJsonPath('0.poll.options.0.votes_count', 1);
+            ->assertJsonPath('0.items.0.my_option_ids', [$options[0]])
+            ->assertJsonPath('0.items.0.options.0.votes_count', 1);
     }
 
     public function test_single_choice_takes_exactly_one_option(): void
@@ -166,6 +179,10 @@ class AnnouncementPollTest extends TestCase
         [, $otherOptions] = $this->createPoll();
 
         $this->vote($first, [$otherOptions[0]])->assertUnprocessable()->assertJsonValidationErrors('option_ids.0');
+
+        // Another post's poll under this post's URL doesn't exist.
+        [, , $otherPoll] = $this->createPoll();
+        $this->vote($first, [$otherOptions[0]], $otherPoll)->assertNotFound();
     }
 
     public function test_a_closed_poll_or_inactive_post_takes_no_votes(): void
@@ -184,58 +201,58 @@ class AnnouncementPollTest extends TestCase
         [$id, $options] = $this->createPoll();
         $this->vote($id, [$options[0]])->assertOk();
 
-        $this->deleteJson("/api/announcements/{$id}/poll/vote", [], $this->headers())
+        $this->deleteJson("/api/announcements/{$id}/polls/{$this->pollId($id)}/vote", [], $this->headers())
             ->assertOk()
             ->assertJsonPath('my_option_ids', []);
 
         [$locked, $lockedOptions] = $this->createPoll(['allow_vote_change' => false]);
         $this->vote($locked, [$lockedOptions[0]])->assertOk();
-        $this->deleteJson("/api/announcements/{$locked}/poll/vote", [], $this->headers())->assertUnprocessable();
+        $this->deleteJson("/api/announcements/{$locked}/polls/{$this->pollId($locked)}/vote", [], $this->headers())->assertUnprocessable();
     }
 
     public function test_answers_lock_once_someone_voted_but_other_fields_still_change(): void
     {
-        [$id, $options] = $this->createPoll();
+        [$id, $options, $pollId] = $this->createPoll();
         $this->vote($id, [$options[0]])->assertOk();
 
-        $this->putJson("/api/announcements/{$id}", ['poll' => ['options' => ['X', 'Y']]], $this->headers())
+        $this->putJson("/api/announcements/{$id}", ['items' => [['type' => 'poll', 'id' => $pollId, 'options' => ['X', 'Y']]]], $this->headers())
             ->assertUnprocessable()
-            ->assertJsonValidationErrors('poll.options');
+            ->assertJsonValidationErrors('items.0.options');
 
-        $this->putJson("/api/announcements/{$id}", ['poll' => ['question' => 'Which weekday?']], $this->headers())
+        $this->putJson("/api/announcements/{$id}", ['items' => [['type' => 'poll', 'id' => $pollId, 'question' => 'Which weekday?']]], $this->headers())
             ->assertOk()
-            ->assertJsonPath('poll.question', 'Which weekday?');
+            ->assertJsonPath('items.0.question', 'Which weekday?');
     }
 
     public function test_answers_can_change_before_anyone_votes(): void
     {
-        [$id] = $this->createPoll();
+        [$id, , $pollId] = $this->createPoll();
 
-        $this->putJson("/api/announcements/{$id}", ['poll' => ['options' => ['X', 'Y']]], $this->headers())
+        $this->putJson("/api/announcements/{$id}", ['items' => [['type' => 'poll', 'id' => $pollId, 'options' => ['X', 'Y']]]], $this->headers())
             ->assertOk()
-            ->assertJsonCount(2, 'poll.options')
-            ->assertJsonPath('poll.options.0.label', 'X');
+            ->assertJsonCount(2, 'items.0.options')
+            ->assertJsonPath('items.0.options.0.label', 'X');
     }
 
-    public function test_sending_poll_null_removes_the_poll(): void
+    public function test_leaving_the_poll_out_of_items_removes_it(): void
     {
         [$id] = $this->createPoll();
 
-        $this->putJson("/api/announcements/{$id}", ['poll' => null], $this->headers())
+        $this->putJson("/api/announcements/{$id}", ['items' => []], $this->headers())
             ->assertOk()
-            ->assertJsonPath('poll', null);
+            ->assertJsonPath('items', []);
 
         $this->assertSame(0, AnnouncementPoll::count());
     }
 
     public function test_max_choices_null_makes_it_multiple_choice_without_a_limit(): void
     {
-        [$id, $options] = $this->createPoll();
+        [$id, $options, $pollId] = $this->createPoll();
 
-        $this->putJson("/api/announcements/{$id}", ['poll' => ['max_choices' => null]], $this->headers())
+        $this->putJson("/api/announcements/{$id}", ['items' => [['type' => 'poll', 'id' => $pollId, 'max_choices' => null]]], $this->headers())
             ->assertOk()
-            ->assertJsonPath('poll.allow_multiple', true)
-            ->assertJsonPath('poll.max_choices', null);
+            ->assertJsonPath('items.0.allow_multiple', true)
+            ->assertJsonPath('items.0.max_choices', null);
 
         $this->vote($id, $options)->assertOk();
     }
@@ -244,16 +261,16 @@ class AnnouncementPollTest extends TestCase
     {
         $this->postJson('/api/announcements', [
             'title' => 'A', 'body' => 'B',
-            'poll' => ['question' => 'Q', 'options' => ['a', 'b', 'c'], 'min_choices' => 2],
-        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('poll.max_choices');
+            'items' => [$this->p(['options' => ['a', 'b', 'c'], 'min_choices' => 2])],
+        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('items.0.max_choices');
     }
 
     public function test_invalid_choice_limits_are_rejected(): void
     {
         $this->postJson('/api/announcements', [
             'title' => 'A', 'body' => 'B',
-            'poll' => ['question' => 'Q', 'options' => ['a', 'b'], 'min_choices' => 2, 'max_choices' => 3],
-        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('poll.max_choices');
+            'items' => [$this->p(['options' => ['a', 'b'], 'min_choices' => 2, 'max_choices' => 3])],
+        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('items.0.max_choices');
     }
 
     public function test_the_option_count_limit_comes_from_config(): void
@@ -261,25 +278,25 @@ class AnnouncementPollTest extends TestCase
         config(['services.announcements.poll.max_options' => 2]);
 
         $this->postJson('/api/announcements', [
-            'title' => 'A', 'body' => 'B', 'poll' => ['question' => 'Q', 'options' => ['a', 'b', 'c']],
-        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('poll.options');
+            'title' => 'A', 'body' => 'B', 'items' => [$this->p(['options' => ['a', 'b', 'c']])],
+        ], $this->headers())->assertUnprocessable()->assertJsonValidationErrors('items.0.options');
     }
 
     public function test_voter_names_are_shown_only_when_the_poll_allows_it(): void
     {
         [$private, $privateOptions] = $this->createPoll();
         $this->vote($private, [$privateOptions[0]])->assertOk();
-        $this->getJson("/api/announcements/{$private}/poll/voters", $this->headers())->assertForbidden();
+        $this->getJson("/api/announcements/{$private}/polls/{$this->pollId($private)}/voters", $this->headers())->assertForbidden();
 
         [$public, $publicOptions] = $this->createPoll(['show_voters' => true]);
         User::create(['id' => 10, 'name' => 'Ahmad', 'email' => 'a@example.com']);
         AnnouncementPollVote::create(['poll_id' => AnnouncementPoll::where('announcement_id', $public)->value('id'), 'option_id' => $publicOptions[1], 'user_id' => 10]);
 
         // show_results: names stay hidden until this user has voted too
-        $this->getJson("/api/announcements/{$public}/poll/voters", $this->headers())->assertForbidden();
+        $this->getJson("/api/announcements/{$public}/polls/{$this->pollId($public)}/voters", $this->headers())->assertForbidden();
 
         $this->vote($public, [$publicOptions[0]])->assertOk();
-        $this->getJson("/api/announcements/{$public}/poll/voters?option_id={$publicOptions[1]}", $this->headers())
+        $this->getJson("/api/announcements/{$public}/polls/{$this->pollId($public)}/voters?option_id={$publicOptions[1]}", $this->headers())
             ->assertOk()
             ->assertJsonPath('total', 1)
             ->assertJsonPath('data.0.name', 'Ahmad');
@@ -289,6 +306,114 @@ class AnnouncementPollTest extends TestCase
     {
         $announcement = Announcement::create(['title' => 'A', 'body' => 'B']);
 
-        $this->vote($announcement->id, [1])->assertNotFound();
+        $this->vote($announcement->id, [1], 999)->assertNotFound();
+    }
+
+    // ── many polls, required, mixed with questions ──────────────────────────
+
+    public function test_many_polls_each_take_their_own_vote(): void
+    {
+        $response = $this->postJson('/api/announcements', ['title' => 'Lunch', 'body' => 'Vote', 'items' => [
+            $this->p(['question' => 'Which day?', 'options' => ['Sun', 'Mon']]),
+            $this->p(['question' => 'Which dish?', 'options' => ['Sun', 'Pizza']]), // the same label on another poll is fine
+        ]], $this->headers())->assertCreated();
+        $id = $response->json('id');
+
+        $this->vote($id, [$response->json('items.0.options.1.id')], $response->json('items.0.id'))->assertOk();
+        $this->vote($id, [$response->json('items.1.options.1.id')], $response->json('items.1.id'))->assertOk();
+        // An option of the other poll on this poll is refused.
+        $this->vote($id, [$response->json('items.0.options.0.id')], $response->json('items.1.id'))->assertUnprocessable();
+
+        $this->getJson("/api/announcements/{$id}", $this->headers())
+            ->assertJsonPath('items.0.question', 'Which day?')
+            ->assertJsonPath('items.0.my_option_ids', [$response->json('items.0.options.1.id')])
+            ->assertJsonPath('items.1.question', 'Which dish?')
+            ->assertJsonPath('items.1.my_option_ids', [$response->json('items.1.options.1.id')]);
+    }
+
+    public function test_the_same_answer_twice_in_one_poll_is_refused(): void
+    {
+        $this->postJson('/api/announcements', ['title' => 'A', 'body' => 'B', 'items' => [$this->p(['options' => ['Sun', ' sun ']])]], $this->headers())
+            ->assertUnprocessable()->assertJsonValidationErrors(['items.0.options' => 'Each answer must be different.']);
+    }
+
+    public function test_a_new_poll_needs_its_question_and_options_even_on_edit(): void
+    {
+        [$id] = $this->createPoll();
+
+        $this->putJson("/api/announcements/{$id}", ['items' => [['type' => 'poll', 'question' => 'No answers?']]], $this->headers())
+            ->assertUnprocessable()->assertJsonValidationErrors('items.0.options');
+    }
+
+    public function test_questions_and_polls_share_one_order(): void
+    {
+        $id = $this->postJson('/api/announcements', ['title' => 'Mixed', 'body' => 'B', 'items' => [
+            ['type' => 'question', 'text' => 'Question at the top'],
+            $this->p(['question' => 'Poll in the middle']),
+            ['type' => 'question', 'text' => 'Question at the end'],
+        ]], $this->headers())->assertCreated()->json('id');
+
+        $items = $this->getJson("/api/announcements/{$id}", $this->headers())->json('items');
+
+        $this->assertSame(['question', 'poll', 'question'], array_column($items, 'type'));
+        $this->assertSame([0, 1, 2], array_column($items, 'position'));
+
+        // Moving the poll to the top keeps its id and votes.
+        [$q1, $poll, $q2] = array_column($items, 'id');
+        $this->vote($id, [$items[1]['options'][0]['id']], $poll)->assertOk();
+
+        $items = $this->putJson("/api/announcements/{$id}", ['items' => [
+            ['type' => 'poll', 'id' => $poll],
+            ['type' => 'question', 'id' => $q2, 'text' => 'Question at the end'],
+            ['type' => 'question', 'id' => $q1, 'text' => 'Question at the top'],
+        ]], $this->headers())->assertOk()->json('items');
+
+        $this->assertSame([$poll, $q2, $q1], array_column($items, 'id'));
+        $this->assertSame(1, $items[0]['total_voters']);
+    }
+
+    public function test_a_required_poll_holds_the_popup_until_voted(): void
+    {
+        [$id, $options] = $this->createPoll();
+        $this->postJson('/api/announcements/mark-seen', ['announcement_ids' => [$id]], $this->headers())->assertSuccessful();
+
+        $this->assertSame([$id], $this->unseenIds());
+
+        $this->vote($id, [$options[0]])->assertOk();
+        $this->assertSame([], $this->unseenIds());
+    }
+
+    public function test_an_optional_or_closed_poll_does_not_hold_the_popup(): void
+    {
+        [$optional] = $this->createPoll(['required' => false]);
+        [$closing] = $this->createPoll(['closes_at' => now()->addHour()->toIso8601String()]);
+        $this->postJson('/api/announcements/mark-seen', ['announcement_ids' => [$optional, $closing]], $this->headers())->assertSuccessful();
+
+        $this->assertSame([$closing], $this->unseenIds());
+        $this->assertFalse($this->userView($optional)['required']);
+
+        AnnouncementPoll::query()->where('announcement_id', $closing)->update(['closes_at' => now()->subMinute()]);
+        $this->assertSame([], $this->unseenIds()); // can't vote any more
+    }
+
+    public function test_the_report_has_each_poll(): void
+    {
+        $response = $this->postJson('/api/announcements', ['title' => 'Lunch', 'body' => 'Vote', 'items' => [
+            $this->p(['question' => 'Which day?', 'options' => ['Sun', 'Mon']]),
+            $this->p(['question' => 'Which dish?', 'options' => ['Pasta', 'Pizza'], 'required' => false]),
+        ]], $this->headers())->assertCreated();
+        $id = $response->json('id');
+        $this->vote($id, [$response->json('items.1.options.1.id')], $response->json('items.1.id'))->assertOk();
+
+        $this->getJson("/api/announcements/reports/{$id}", $this->headers())->assertOk()
+            ->assertJsonPath('items.0.question', 'Which day?')
+            ->assertJsonPath('items.0.total_voters', 0)
+            ->assertJsonPath('items.1.required', false)
+            ->assertJsonPath('items.1.total_voters', 1)
+            ->assertJsonPath('items.1.voters.data.0.option_label', 'Pizza')
+            ->assertJsonPath('summary.poll_voters', 1);
+
+        $this->getJson("/api/announcements/reports/{$id}?list=voters", $this->headers())->assertOk()->assertJsonPath('meta.total', 0); // the first poll
+        $this->getJson("/api/announcements/reports/{$id}?list=voters&poll_id={$response->json('items.1.id')}", $this->headers())->assertOk()->assertJsonPath('meta.total', 1);
     }
 }

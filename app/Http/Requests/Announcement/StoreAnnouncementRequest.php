@@ -48,7 +48,7 @@ class StoreAnnouncementRequest extends FormRequest
             'media_duration_seconds' => ['nullable', 'integer', 'min:0'],
             'color_start' => ['nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'color_end' => ['nullable', 'regex:/^#[0-9A-Fa-f]{6}$/'],
-        ], $this->settingsRules(), $this->attachmentRules(null), $this->pollRules(optionsRequired: true), $this->questionRules(), $this->mentionRules(), $this->audienceRules());
+        ], $this->settingsRules(), $this->attachmentRules(null), $this->itemsRules(isUpdate: false), $this->mentionRules(), $this->audienceRules());
     }
 
     /**
@@ -59,7 +59,7 @@ class StoreAnnouncementRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator) {
-            $this->validatePollChoices($validator);
+            $this->validateItems($validator);
             $this->validateMentions($validator);
             $this->validateAudience($validator, null);
             $this->validateMediaKind($validator);

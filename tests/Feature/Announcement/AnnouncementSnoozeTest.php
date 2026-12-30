@@ -3,6 +3,7 @@
 namespace Tests\Feature\Announcement;
 
 use App\Jobs\AnnounceScheduledAnnouncementJob;
+use App\Models\AnnouncementQuestion;
 use App\Models\AnnouncementUserState;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -137,7 +138,7 @@ class AnnouncementSnoozeTest extends TestCase
 
     public function test_a_seen_post_with_an_unanswered_required_question_can_be_snoozed(): void
     {
-        $id = $this->create(['question' => ['text' => 'What will you change this week?', 'required' => true]]);
+        $id = $this->create(['items' => [['type' => 'question', 'text' => 'What will you change this week?', 'required' => true]]]);
         $this->seen($id);
         $this->assertArrayHasKey($id, $this->popup(), 'held by the question');
 
@@ -145,7 +146,8 @@ class AnnouncementSnoozeTest extends TestCase
         $this->assertArrayNotHasKey($id, $this->popup());
 
         // Answered during the snooze: done.
-        $this->putJson("/api/announcements/{$id}/question/answer", ['answer' => 'Clean the oven every night'], $this->headers())->assertOk();
+        $questionId = AnnouncementQuestion::query()->where('announcement_id', $id)->value('id');
+        $this->putJson("/api/announcements/{$id}/questions/{$questionId}/answer", ['answer' => 'Clean the oven every night'], $this->headers())->assertOk();
         Carbon::setTestNow('2026-12-30 12:00:00');
         $this->assertArrayNotHasKey($id, $this->popup());
     }

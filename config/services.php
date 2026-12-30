@@ -79,6 +79,9 @@ return [
         // How long "Remind me later" keeps a post out of someone's popup (once per post).
         'snooze_minutes' => (int) env('ANNOUNCEMENTS_SNOOZE_MINUTES', 60),
 
+        // Questions + polls on one post, together.
+        'max_items' => (int) env('ANNOUNCEMENTS_MAX_ITEMS', 10),
+
         'poll' => [
             'max_options' => (int) env('ANNOUNCEMENTS_POLL_MAX_OPTIONS', 10),
             'option_max_length' => (int) env('ANNOUNCEMENTS_POLL_OPTION_MAX_LENGTH', 200),

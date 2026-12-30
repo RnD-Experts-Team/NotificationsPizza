@@ -72,7 +72,7 @@ class AnnouncementReportTest extends TestCase
             ->assertJsonPath('data.0.views_count', 2)
             ->assertJsonPath('data.0.settings.show_likes_count', false)
             ->assertJsonPath('data.0.mentions', [])
-            ->assertJsonPath('data.0.poll', null);
+            ->assertJsonPath('data.0.items', []);
     }
 
     public function test_one_endpoint_returns_the_whole_report_with_every_list_on_page_one(): void
@@ -93,7 +93,7 @@ class AnnouncementReportTest extends TestCase
             ->assertJsonPath('comments.meta.total', 3)
             ->assertJsonPath('comments.top_commenters.0.user.name', 'Ahmad')
             ->assertJsonPath('comments.top_commenters.0.comments_count', 2)
-            ->assertJsonPath('poll', null);
+            ->assertJsonPath('items', []);
     }
 
     public function test_per_page_limits_every_list_and_list_with_page_returns_the_next_page(): void
@@ -161,13 +161,14 @@ class AnnouncementReportTest extends TestCase
         $this->report($this->announcement->id)
             ->assertOk()
             ->assertJsonPath('summary.poll_voters', 2)
-            ->assertJsonPath('poll.show_results', false)
-            ->assertJsonPath('poll.total_voters', 2)
-            ->assertJsonPath('poll.not_voted_count', 2)
-            ->assertJsonPath('poll.options.0.votes_count', 1)
-            ->assertJsonPath('poll.options.0.percent', 50)
-            ->assertJsonPath('poll.voters.meta.total', 2)
-            ->assertJsonPath('poll.not_voted.meta.total', 2);
+            ->assertJsonPath('items.0.type', 'poll')
+            ->assertJsonPath('items.0.show_results', false)
+            ->assertJsonPath('items.0.total_voters', 2)
+            ->assertJsonPath('items.0.not_voted_count', 2)
+            ->assertJsonPath('items.0.options.0.votes_count', 1)
+            ->assertJsonPath('items.0.options.0.percent', 50)
+            ->assertJsonPath('items.0.voters.meta.total', 2)
+            ->assertJsonPath('items.0.not_voted.meta.total', 2);
 
         $this->report("{$this->announcement->id}?list=voters&option_id={$yes->id}")
             ->assertOk()

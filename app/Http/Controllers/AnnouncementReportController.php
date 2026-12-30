@@ -58,7 +58,10 @@ class AnnouncementReportController extends Controller
             return response()->json($this->service->full($announcement, $request->filters(), $request->perPage()));
         }
 
-        $query = $this->service->listQuery($announcement, $list, $request->filters(), $request->validated('option_id'));
+        $query = $this->service->listQuery($announcement, $list, $request->filters(), $request->validated('option_id'), array_filter([
+            'poll_id' => $request->validated('poll_id'),
+            'question_id' => $request->validated('question_id'),
+        ]));
         abort_if($query === null, 404, in_array($list, ['answers', 'not_answered'], true) ? 'This announcement has no question.' : 'This announcement has no poll.');
 
         if (!$request->wantsCsv()) {

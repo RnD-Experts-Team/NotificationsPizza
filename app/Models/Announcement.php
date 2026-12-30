@@ -350,14 +350,15 @@ class Announcement extends Model
         return $this->hasMany(AnnouncementComment::class);
     }
 
-    public function poll(): HasOne
+    /** The polls, in the post's order (shared with the questions). */
+    public function polls(): HasMany
     {
-        return $this->hasOne(AnnouncementPoll::class);
+        return $this->hasMany(AnnouncementPoll::class)->orderBy('position')->orderBy('id');
     }
 
-    /** The optional written question (required or not — see AnnouncementQuestionService). */
-    public function question(): HasOne
+    /** The written questions, in the post's order (shared with the polls); see AnnouncementQuestionService. */
+    public function questions(): HasMany
     {
-        return $this->hasOne(AnnouncementQuestion::class);
+        return $this->hasMany(AnnouncementQuestion::class)->orderBy('position')->orderBy('id');
     }
 }

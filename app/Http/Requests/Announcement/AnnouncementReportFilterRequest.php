@@ -28,6 +28,9 @@ class AnnouncementReportFilterRequest extends FormRequest
             'page' => ['nullable', 'integer', 'min:1'],
             // With list=voters: only the voters of this option.
             'option_id' => ['nullable', 'integer'],
+            // Which poll (voters, not_voted) or question (answers, not_answered); default: the post's first one.
+            'poll_id' => ['nullable', 'integer'],
+            'question_id' => ['nullable', 'integer'],
         ];
     }
 
