@@ -20,6 +20,8 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     Route::get('/visible', [AnnouncementController::class, 'visible'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
     Route::get('/unseen', [AnnouncementController::class, 'unseen'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
     Route::post('/mark-seen', [AnnouncementController::class, 'markSeen']);
+    // Popup "Remind me later": one post or the whole popup (announcement_ids), once per post.
+    Route::post('/snooze', [AnnouncementController::class, 'snooze']);
     // Unified calendar feed. Stores are in the query (stores=a,b): the pizzasys
     // rule must read store_id_sources.query ["stores"] with policy "all".
     Route::get('/calendar/feed', \App\Http\Controllers\CalendarFeedController::class);
@@ -77,13 +79,18 @@ Route::middleware(['throttle:api', 'auth.token.store'])->prefix('announcements')
     Route::get('/{announcement}/comments', [AnnouncementCommentController::class, 'index']);
     Route::post('/{announcement}/comments', [AnnouncementCommentController::class, 'store']);
 
-    // Poll: PUT replaces the user's whole vote (safe to resend).
-    Route::put('/{announcement}/poll/vote', [AnnouncementPollController::class, 'vote']);
-    Route::delete('/{announcement}/poll/vote', [AnnouncementPollController::class, 'retract']);
-    Route::get('/{announcement}/poll/voters', [AnnouncementPollController::class, 'voters']);
+    // A post's polls and questions, each by its id (scoped: it must be on this post).
+    Route::scopeBindings()->group(function () {
+        // Poll: PUT replaces the user's whole vote (safe to resend).
+        Route::put('/{announcement}/polls/{poll}/vote', [AnnouncementPollController::class, 'vote']);
+        Route::delete('/{announcement}/polls/{poll}/vote', [AnnouncementPollController::class, 'retract']);
+        Route::get('/{announcement}/polls/{poll}/voters', [AnnouncementPollController::class, 'voters']);
 
-    // Question: PUT creates or edits the caller's answer (it's required, so no delete).
-    Route::put('/{announcement}/question/answer', [AnnouncementQuestionController::class, 'answer']);
+        // Question: PUT creates or edits the caller's answer (no delete).
+        Route::put('/{announcement}/questions/{question}/answer', [AnnouncementQuestionController::class, 'answer']);
+        // The others' answers, when the question's show_answers allows it.
+        Route::get('/{announcement}/questions/{question}/answers', [AnnouncementQuestionController::class, 'answers']);
+    });
 });
 
 Route::middleware(['throttle:api', 'auth.token.store'])->prefix('notifications')->group(function () {

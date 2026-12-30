@@ -11,6 +11,7 @@ class AnnouncementPollService
 {
     private const SETTING_KEYS = [
         'question',
+        'required',
         'min_choices',
         'max_choices',
         'show_results',
@@ -27,46 +28,39 @@ class AnnouncementPollService
     public static function eagerLoadsFor(int $userId): array
     {
         return [
-            'poll' => fn ($q) => $q->withCount(['votes as total_voters' => fn ($v) => $v->select(DB::raw('count(distinct user_id)'))]),
-            'poll.options' => fn ($q) => $q->withCount('votes'),
-            'poll.myVotes' => fn ($q) => $q->where('user_id', $userId),
+            'polls' => fn ($q) => $q->withCount(['votes as total_voters' => fn ($v) => $v->select(DB::raw('count(distinct user_id)'))]),
+            'polls.options' => fn ($q) => $q->withCount('votes'),
+            'polls.myVotes' => fn ($q) => $q->where('user_id', $userId),
         ];
     }
 
     /**
-     * Creates, updates or (with $data === null) removes the announcement's
-     * poll. Called inside the announcement's own transaction.
+     * Creates or edits one poll at $position (see AnnouncementItemService).
+     * $key is where its errors go (items.N). Called inside the announcement's
+     * own transaction.
      */
-    public function save(Announcement $announcement, ?array $data): void
+    public function saveOne(Announcement $announcement, ?AnnouncementPoll $poll, array $data, int $position, string $key): AnnouncementPoll
     {
-        $poll = $announcement->poll()->first();
-
-        if ($data === null) {
-            $poll?->delete();
-
-            return;
-        }
-
-        $fields = array_intersect_key($data, array_flip(self::SETTING_KEYS));
+        $fields = array_intersect_key($data, array_flip(self::SETTING_KEYS)) + ['position' => $position];
 
         if ($poll === null) {
             if (empty($data['question']) || empty($data['options'])) {
                 throw ValidationException::withMessages([
-                    'poll.options' => 'A new poll needs a question and at least 2 options.',
+                    "{$key}.options" => 'A new poll needs a question and at least 2 options.',
                 ]);
             }
 
-            $poll = $announcement->poll()->create($fields);
+            $poll = $announcement->polls()->create($fields);
             $this->replaceOptions($poll, $data['options']);
         } else {
             $poll->update($fields);
 
-            if (array_key_exists('options', $data) && $data['options'] !== $poll->options()->pluck('label')->all()) {
+            if (array_key_exists('options', $data) && array_values($data['options']) !== $poll->options()->pluck('label')->all()) {
                 // Changing answers after votes would silently move people's
                 // votes to different text.
                 if ($poll->votes()->exists()) {
                     throw ValidationException::withMessages([
-                        'poll.options' => 'The answers cannot change once people have voted.',
+                        "{$key}.options" => 'The answers cannot change once people have voted.',
                     ]);
                 }
 
@@ -74,7 +68,9 @@ class AnnouncementPollService
             }
         }
 
-        $this->assertChoiceLimits($poll);
+        $this->assertChoiceLimits($poll, $key);
+
+        return $poll;
     }
 
     /** Replaces the user's whole vote with $optionIds — safe to resend. */
@@ -157,7 +153,9 @@ class AnnouncementPollService
 
         return [
             'id' => $poll->id,
+            'position' => (int) $poll->position,
             'question' => $poll->question,
+            'required' => (bool) ($poll->required ?? true),
             'allow_multiple' => $poll->allowsMultiple(),
             'min_choices' => $poll->min_choices,
             'max_choices' => $poll->max_choices,
@@ -203,7 +201,7 @@ class AnnouncementPollService
      * Checked against the final option count, since a partial update may
      * change one side without the other.
      */
-    private function assertChoiceLimits(AnnouncementPoll $poll): void
+    private function assertChoiceLimits(AnnouncementPoll $poll, string $key): void
     {
         $poll->refresh(); // picks up column defaults (max_choices = 1) on a new poll
 
@@ -213,7 +211,7 @@ class AnnouncementPollService
 
         if ($min > $optionCount || ($max !== null && ($max < $min || $max > $optionCount))) {
             throw ValidationException::withMessages([
-                'poll.max_choices' => "min_choices/max_choices must fit within the {$optionCount} options.",
+                "{$key}.max_choices" => "min_choices/max_choices must fit within the {$optionCount} options.",
             ]);
         }
     }

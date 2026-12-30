@@ -188,7 +188,7 @@ class AnnouncementScheduledNotificationTest extends TestCase
             'is_pinned' => true, 'color_start' => '#ff0000', 'type' => 'urgent',
             'settings' => ['comments_enabled' => false], 'ends_at' => '2027-01-31 00:00:00',
             'action_label' => 'Open', 'action_url' => '/x',
-            'question' => ['text' => 'How are you today?'],
+            'items' => [['type' => 'question', 'text' => 'How are you today?']],
         ], $this->headers())->assertOk();
         // Sending the same title/body again isn't a change either.
         $this->putJson("/api/announcements/{$id}", ['title' => 'Hello', 'body' => 'World'], $this->headers())->assertOk();

@@ -7,16 +7,9 @@ use Illuminate\Validation\Rule;
 
 class VoteAnnouncementPollRequest extends FormRequest
 {
-    public function authorize(): bool
-    {
-        abort_unless($this->route('announcement')?->poll, 404, 'This announcement has no poll.');
-
-        return true;
-    }
-
     public function rules(): array
     {
-        $pollId = $this->route('announcement')->poll->id;
+        $pollId = $this->route('poll')->id;
 
         return [
             'option_ids' => ['required', 'array', 'min:1'],

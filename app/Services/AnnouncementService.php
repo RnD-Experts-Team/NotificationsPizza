@@ -7,8 +7,7 @@ use App\Models\AnnouncementUserState;
 use App\Models\User;
 use App\Models\UserStoreRole;
 use App\Services\Announcement\AnnouncementMediaService;
-use App\Services\Announcement\AnnouncementPollService;
-use App\Services\Announcement\AnnouncementQuestionService;
+use App\Services\Announcement\AnnouncementItemService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -25,8 +24,7 @@ class AnnouncementService
     public function __construct(
         private readonly NotificationService $notificationService,
         private readonly AnnouncementMediaService $mediaService,
-        private readonly AnnouncementPollService $pollService,
-        private readonly AnnouncementQuestionService $questionService,
+        private readonly AnnouncementItemService $itemService,
         private readonly RoleStoreRecipientResolver $roleResolver,
     ) {
     }
@@ -48,8 +46,7 @@ class AnnouncementService
             ->when($userId !== null, fn ($query) => $query->with(['likes' => function ($q) use ($userId) {
                 $q->where('user_id', $userId);
             }]))
-            ->with(AnnouncementPollService::eagerLoadsFor((int) $userId))
-            ->with(AnnouncementQuestionService::eagerLoadsFor((int) $userId))
+            ->with(AnnouncementItemService::eagerLoadsFor((int) $userId))
             ->with('mentionedUsers:id,name')
             ->orderByDesc('is_pinned')
             ->orderByDesc('created_at')
@@ -60,7 +57,7 @@ class AnnouncementService
                     $announcement->makeHidden('likes');
                 }
 
-                return $this->withPoll($announcement, (int) $userId, fullResults: true);
+                return $this->withItems($announcement, (int) $userId, fullResults: true);
             });
     }
 
@@ -96,12 +93,8 @@ class AnnouncementService
 
             $this->syncAttachments($announcement, (array) ($data['attachments'] ?? []));
 
-            if (!empty($data['poll'])) {
-                $this->pollService->save($announcement, $data['poll']);
-            }
-
-            if (!empty($data['question'])) {
-                $this->questionService->save($announcement, $data['question']);
+            if (!empty($data['items'])) {
+                $this->itemService->sync($announcement, $data['items']);
             }
 
             $audience = $data['audience'] ?? 'everyone';
@@ -121,7 +114,7 @@ class AnnouncementService
         // delayed job sends them at its start time. Inactive: when turned on.
         $this->announceIfLive($announcement) || $this->scheduleAnnouncement($announcement);
 
-        return $this->withPoll($this->withRecipientsCount($announcement->refresh()->loadMissing('attachments')), $userId, fullResults: true);
+        return $this->withItems($this->withRecipientsCount($announcement->refresh()->loadMissing('attachments')), $userId, fullResults: true);
     }
 
     public function update(Announcement $announcement, array $data, int $userId): Announcement
@@ -161,12 +154,8 @@ class AnnouncementService
                 $announcement->saveSettings((array) $data['settings']);
             }
 
-            if (array_key_exists('poll', $data)) {
-                $this->pollService->save($announcement, $data['poll']);
-            }
-
-            if (array_key_exists('question', $data)) {
-                $this->questionService->save($announcement, $data['question']);
+            if (array_key_exists('items', $data)) {
+                $this->itemService->sync($announcement, $data['items']);
             }
 
             if (array_key_exists('attachments', $data)) {
@@ -229,7 +218,7 @@ class AnnouncementService
             $this->notifyMentioned($announcement, $mentioned, $userId);
         }
 
-        return $this->withPoll($this->withRecipientsCount($announcement), $userId, fullResults: true);
+        return $this->withItems($this->withRecipientsCount($announcement), $userId, fullResults: true);
     }
 
     /**
@@ -771,9 +760,9 @@ class AnnouncementService
 
     public function showForUser(Announcement $announcement, int $userId): Announcement
     {
-        $announcement->load(AnnouncementPollService::eagerLoadsFor($userId) + AnnouncementQuestionService::eagerLoadsFor($userId));
+        $announcement->load(AnnouncementItemService::eagerLoadsFor($userId));
 
-        return $this->withPoll($announcement, $userId);
+        return $this->withItems($announcement, $userId);
     }
 
     public function getVisibleForUser(int $userId): Collection
@@ -788,20 +777,102 @@ class AnnouncementService
     public function getUnseenForUser(int $userId): Collection
     {
         return $this->liveForUserQuery($userId)
-            // Not seen yet, or seen but its required question not answered yet.
-            ->where(function ($q) use ($userId) {
-                $q->whereDoesntHave('userStates', function ($s) use ($userId) {
-                    $s->where('user_id', $userId)
-                        ->whereNotNull('seen_at');
-                })->orWhereHas('question', function ($question) use ($userId) {
-                    $question->where('required', true)
-                        ->whereDoesntHave('answers', fn ($a) => $a->where('user_id', $userId));
-                });
-            })
+            ->where(fn ($q) => $this->inPopup($q, $userId))
+            // Snoozed: out of the popup until the snooze ends.
+            ->whereDoesntHave('userStates', fn ($s) => $s->where('user_id', $userId)
+                ->where('snoozed_at', '>', now()->subMinutes(self::snoozeMinutes())))
             ->orderByDesc('is_pinned')
             ->orderBy('created_at', 'asc')
             ->get()
             ->each(fn (Announcement $announcement) => $this->decorateForUser($announcement, $userId));
+    }
+
+    /**
+     * Would be in this user's popup (snooze aside): not seen yet, or seen but
+     * a required question not answered / a required open poll not voted yet.
+     */
+    private function inPopup($query, int $userId)
+    {
+        return $query->whereDoesntHave('userStates', function ($s) use ($userId) {
+            $s->where('user_id', $userId)
+                ->whereNotNull('seen_at');
+        })->orWhereHas('questions', function ($question) use ($userId) {
+            $question->where('required', true)
+                ->whereDoesntHave('answers', fn ($a) => $a->where('user_id', $userId));
+        })->orWhereHas('polls', function ($poll) use ($userId) {
+            $poll->where('required', true)
+                ->where(fn ($q) => $q->whereNull('closes_at')->orWhere('closes_at', '>', now()))
+                ->whereDoesntHave('votes', fn ($v) => $v->where('user_id', $userId));
+        });
+    }
+
+    public static function snoozeMinutes(): int
+    {
+        return max(1, (int) config('services.announcements.snooze_minutes', 60));
+    }
+
+    /**
+     * "Remind me later" for one post or many (the whole popup): each leaves this
+     * user's popup for the snooze time, then comes back without the button.
+     * Once per person and post. A post that can't be snoozed is skipped with
+     * its reason, so "snooze all" snoozes what it can:
+     *  - snooze_off: the post doesn't allow it (settings.allow_snooze);
+     *  - already_snoozed: they snoozed it once already;
+     *  - not_in_popup: it isn't live, or it's done (seen, required question answered),
+     *    or it isn't in their feed (an author who left themselves out).
+     * 404 when a post doesn't exist for them at all.
+     *
+     * @return array{snoozed: list<array{announcement_id: int, snoozed_until: string}>, skipped: list<array{announcement_id: int, reason: string}>}
+     */
+    public function snoozeMany(int $userId, array $announcementIds): array
+    {
+        $ids = array_values(array_unique(array_map('intval', $announcementIds)));
+
+        abort_unless(Announcement::query()->openableBy($userId)->whereIn('id', $ids)->count() === count($ids), 404);
+
+        return DB::transaction(function () use ($userId, $ids) {
+            $posts = Announcement::query()->with('settings')->whereIn('id', $ids)->get()->keyBy('id');
+            $states = AnnouncementUserState::query()
+                ->where('user_id', $userId)
+                ->whereIn('announcement_id', $ids)
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('announcement_id');
+            // In their popup right now (snooze aside): live, in their feed, not done.
+            $inPopup = Announcement::query()->whereIn('id', $ids)
+                ->live()
+                ->visibleTo($userId)
+                ->where(fn ($q) => $this->inPopup($q, $userId))
+                ->pluck('id')
+                ->flip();
+
+            $until = now()->addMinutes(self::snoozeMinutes());
+            $result = ['snoozed' => [], 'skipped' => []];
+
+            foreach ($ids as $id) {
+                $state = $states->get($id);
+                $reason = match (true) {
+                    !$posts[$id]->setting('allow_snooze') => 'snooze_off',
+                    $state?->snoozed_at !== null => 'already_snoozed',
+                    !$inPopup->has($id) => 'not_in_popup',
+                    default => null,
+                };
+
+                if ($reason !== null) {
+                    $result['skipped'][] = ['announcement_id' => $id, 'reason' => $reason];
+
+                    continue;
+                }
+
+                $state ??= new AnnouncementUserState(['announcement_id' => $id, 'user_id' => $userId]);
+                $state->snoozed_at = now();
+                $state->save();
+
+                $result['snoozed'][] = ['announcement_id' => $id, 'snoozed_until' => $until->toJSON()];
+            }
+
+            return $result;
+        });
     }
 
     public function markSeen(int $userId, int $announcementId): void
@@ -839,17 +910,14 @@ class AnnouncementService
     {
         return Announcement::query()
             ->with([
-                'userStates' => function ($q) use ($userId) {
-                    $q->where('user_id', $userId)
-                        ->whereNotNull('seen_at');
-                }
+                // This user's row (seen, snoozed), if any.
+                'userStates' => fn ($q) => $q->where('user_id', $userId),
             ])
             ->withCount('likes')
             ->with(['likes' => function ($q) use ($userId) {
                 $q->where('user_id', $userId);
             }])
-            ->with(AnnouncementPollService::eagerLoadsFor($userId))
-            ->with(AnnouncementQuestionService::eagerLoadsFor($userId))
+            ->with(AnnouncementItemService::eagerLoadsFor($userId))
             ->with('mentionedUsers:id,name')
             ->visibleTo($userId)
             ->live();
@@ -857,7 +925,11 @@ class AnnouncementService
 
     private function decorateForUser(Announcement $announcement, int $userId): void
     {
-        $announcement->setAttribute('seen', $announcement->userStates->isNotEmpty());
+        $state = $announcement->userStates->first();
+        $announcement->setAttribute('seen', $state?->seen_at !== null);
+        // "Remind me later" is offered once per person, when the post allows it.
+        $announcement->setAttribute('can_snooze', (bool) $announcement->setting('allow_snooze') && $state?->snoozed_at === null);
+        $announcement->setAttribute('snoozed_until', $state?->snoozed_at?->copy()->addMinutes(self::snoozeMinutes()));
         $announcement->setAttribute('liked_by_me', $announcement->likes->isNotEmpty());
         $announcement->makeHidden(['userStates', 'likes']);
 
@@ -865,29 +937,25 @@ class AnnouncementService
             $announcement->makeHidden('likes_count');
         }
 
-        $this->withPoll($announcement, $userId);
+        $this->withItems($announcement, $userId);
     }
 
     /**
-     * Replaces raw relations with what the API returns: the per-user poll
-     * view (or null), and `mentions: [{id, name}]`.
+     * Replaces raw relations with what the API returns: the per-user
+     * questions and polls as one ordered `items` list, and `mentions: [{id, name}]`.
      */
-    private function withPoll(Announcement $announcement, int $userId, bool $fullResults = false): Announcement
+    private function withItems(Announcement $announcement, int $userId, bool $fullResults = false): Announcement
     {
         $announcement->exposeMentions();
 
         // `author: {id, name}` only — a refresh() reloads the relation with every column.
         $announcement->setRelation('author', $announcement->author?->setVisible(['id', 'name']));
 
-        $poll = $announcement->relationLoaded('poll') ? $announcement->poll : $announcement->poll()->first();
+        $items = $this->itemService->present($announcement, $userId, $fullResults);
 
-        $announcement->unsetRelation('poll');
-        $announcement->setAttribute('poll', $poll ? $this->pollService->present($poll, $userId, $fullResults) : null);
-
-        $question = $announcement->relationLoaded('question') ? $announcement->question : $announcement->question()->first();
-
-        $announcement->unsetRelation('question');
-        $announcement->setAttribute('question', $question ? $this->questionService->present($question, $userId, $fullResults) : null);
+        $announcement->unsetRelation('questions');
+        $announcement->unsetRelation('polls');
+        $announcement->setAttribute('items', $items);
 
         return $announcement;
     }

@@ -6,11 +6,18 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
+/**
+ * A poll on an announcement; a post may have several, ordered by `position`
+ * together with its questions. `required` (default true): it stays in the
+ * popup until the user votes, while the poll is open.
+ */
 class AnnouncementPoll extends Model
 {
     protected $fillable = [
         'announcement_id',
+        'position',
         'question',
+        'required',
         'min_choices',
         'max_choices',
         'show_results',
@@ -21,6 +28,8 @@ class AnnouncementPoll extends Model
     ];
 
     protected $casts = [
+        'position' => 'integer',
+        'required' => 'boolean',
         'min_choices' => 'integer',
         'max_choices' => 'integer',
         'show_results' => 'boolean',

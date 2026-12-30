@@ -6,7 +6,9 @@ use App\Models\Announcement;
 use App\Models\AnnouncementComment;
 use App\Models\AnnouncementLike;
 use App\Models\AnnouncementMention;
+use App\Models\AnnouncementPoll;
 use App\Models\AnnouncementPollVote;
+use App\Models\AnnouncementQuestion;
 use App\Models\AnnouncementQuestionAnswer;
 use App\Models\AnnouncementUserState;
 use App\Models\User;
@@ -74,8 +76,12 @@ class AnnouncementReportService
         ];
     }
 
-    /** The lists one report holds; `voters` and `not_voted` only with a poll, `answers` and `not_answered` only with a question. */
-    public const LISTS = ['viewers', 'unseen', 'likers', 'comments', 'voters', 'not_voted', 'answers', 'not_answered'];
+    /**
+     * The lists one report holds. `voters` / `not_voted` are per poll
+     * (?poll_id=), `answers` / `not_answered` per question (?question_id=);
+     * without the id, the post's first one.
+     */
+    public const LISTS = ['viewers', 'unseen', 'snoozed', 'likers', 'comments', 'voters', 'not_voted', 'answers', 'not_answered'];
 
     /**
      * Everything about one announcement, each list on page 1. The next pages
@@ -83,20 +89,20 @@ class AnnouncementReportService
      */
     public function full(Announcement $announcement, array $filters, int $perPage): array
     {
-        $page = fn (string $list) => self::paginated($this->listQuery($announcement, $list, $filters), $perPage, 1);
-        $poll = $this->pollResults($announcement, $filters);
+        $page = fn (string $list, array $ids = []) => self::paginated($this->listQuery($announcement, $list, $filters, null, $ids), $perPage, 1);
 
-        if ($poll !== null) {
-            $poll['voters'] = $page('voters');
-            $poll['not_voted'] = $page('not_voted');
-        }
-
-        $question = $this->questionResults($announcement, $filters);
-
-        if ($question !== null) {
-            $question['answers'] = $page('answers');
-            $question['not_answered'] = $page('not_answered');
-        }
+        $items = collect()
+            ->concat($announcement->questions->map(fn (AnnouncementQuestion $question) => ['type' => 'question'] + $this->questionResults($announcement, $question, $filters) + [
+                'answers' => $page('answers', ['question_id' => $question->id]),
+                'not_answered' => $page('not_answered', ['question_id' => $question->id]),
+            ]))
+            ->concat($announcement->polls->map(fn (AnnouncementPoll $poll) => ['type' => 'poll'] + $this->pollResults($announcement, $poll, $filters) + [
+                'voters' => $page('voters', ['poll_id' => $poll->id]),
+                'not_voted' => $page('not_voted', ['poll_id' => $poll->id]),
+            ]))
+            ->sortBy([['position', 'asc'], ['type', 'desc'], ['id', 'asc']])
+            ->values()
+            ->all();
 
         return [
             'announcement' => $announcement->only(['id', 'title', 'is_active', 'starts_at', 'ends_at', 'created_at', 'created_by'])
@@ -104,34 +110,44 @@ class AnnouncementReportService
             'summary' => $this->summary($announcement, $filters),
             'viewers' => $page('viewers'),
             'unseen' => $page('unseen'),
+            'snoozed' => $page('snoozed'),
             'likers' => $page('likers'),
             'comments' => ['top_commenters' => $this->topCommenters($announcement, $filters)] + $page('comments'),
-            'poll' => $poll,
-            'question' => $question,
+            'items' => $items,
         ];
     }
 
-    /** One list's query, by name (see LISTS). Null for a poll / question list on a post without one. */
-    public function listQuery(Announcement $announcement, string $list, array $filters, ?int $optionId = null)
+    /**
+     * One list's query, by name (see LISTS). Null for a poll / question list
+     * when the post has no such poll / question. $ids: poll_id / question_id.
+     */
+    public function listQuery(Announcement $announcement, string $list, array $filters, ?int $optionId = null, array $ids = [])
     {
-        if (in_array($list, ['voters', 'not_voted'], true) && $announcement->poll === null) {
-            return null;
+        if (in_array($list, ['voters', 'not_voted'], true)) {
+            $poll = $this->pick($announcement->polls(), $ids['poll_id'] ?? null);
+
+            return $poll === null ? null : $this->pollVoters($announcement, $poll, $list === 'not_voted' ? 'not_voted' : null, $optionId, $filters);
         }
 
-        if (in_array($list, ['answers', 'not_answered'], true) && $announcement->question === null) {
-            return null;
+        if (in_array($list, ['answers', 'not_answered'], true)) {
+            $question = $this->pick($announcement->questions(), $ids['question_id'] ?? null);
+
+            return $question === null ? null : $this->questionAnswers($announcement, $question, $list === 'not_answered' ? 'not_answered' : null, $filters);
         }
 
         return match ($list) {
             'viewers' => $this->viewers($announcement, 'seen', $filters),
             'unseen' => $this->viewers($announcement, 'unseen', $filters),
+            'snoozed' => $this->snoozers($announcement, $filters),
             'likers' => $this->likers($announcement, $filters),
             'comments' => $this->comments($announcement, $filters),
-            'voters' => $this->pollVoters($announcement, null, $optionId, $filters),
-            'not_voted' => $this->pollVoters($announcement, 'not_voted', null, $filters),
-            'answers' => $this->questionAnswers($announcement, null, $filters),
-            'not_answered' => $this->questionAnswers($announcement, 'not_answered', $filters),
         };
+    }
+
+    /** That id on this post, or (no id) the post's first one; null when there's none. */
+    private function pick($relation, ?int $id)
+    {
+        return $id !== null ? $relation->whereKey($id)->first() : $relation->first();
     }
 
     /** `{data, meta}` — the one page shape every report list uses. */
@@ -159,12 +175,14 @@ class AnnouncementReportService
         $audience = $this->audience($announcement, $filters)->count();
         $views = $this->scoped($announcement->userStates()->whereNotNull('seen_at'), $filters, 'seen_at')->count();
         $comments = fn () => $this->scoped($announcement->comments(), $filters, 'created_at');
-        $poll = $announcement->poll;
+        $pollIds = $announcement->polls()->pluck('id');
+        $questionIds = $announcement->questions()->pluck('id');
 
         return [
             'audience_count' => $audience,
             'views_count' => $views,
             'view_rate' => $audience > 0 ? round($views / $audience * 100, 1) : 0.0,
+            'snoozed_count' => $this->scoped($announcement->userStates()->whereNotNull('snoozed_at'), $filters, 'snoozed_at')->count(),
             'likes_count' => $this->scoped($announcement->likes(), $filters, 'created_at')->count(),
             'comments_count' => $comments()->count(),
             'commenters_count' => $comments()->distinct()->count('user_id'),
@@ -173,8 +191,9 @@ class AnnouncementReportService
                 $filters,
                 'created_at',
             )->count(),
-            'poll_voters' => $poll ? $this->scoped($poll->votes(), $filters, 'created_at')->distinct()->count('user_id') : null,
-            'question_answers' => $announcement->question ? $this->scoped($announcement->question->answers(), $filters, 'updated_at')->count() : null,
+            // People who voted on any of its polls / answers to all its questions; null without any.
+            'poll_voters' => $pollIds->isEmpty() ? null : $this->scoped(AnnouncementPollVote::query()->whereIn('poll_id', $pollIds), $filters, 'created_at')->distinct()->count('user_id'),
+            'question_answers' => $questionIds->isEmpty() ? null : $this->scoped(AnnouncementQuestionAnswer::query()->whereIn('question_id', $questionIds), $filters, 'updated_at')->count(),
         ];
     }
 
@@ -203,6 +222,23 @@ class AnnouncementReportService
         )
             ->select('users.id', 'users.name', 'users.email', 's.seen_at')
             ->orderByDesc('s.seen_at')
+            ->orderBy('users.id');
+    }
+
+    /** Who pressed "Remind me later" and when (newest first), and when they saw it after (null = not yet). */
+    private function snoozers(Announcement $announcement, array $filters)
+    {
+        return $this->scoped(
+            User::query()
+                ->join('announcement_user_states as s', 's.user_id', '=', 'users.id')
+                ->where('s.announcement_id', $announcement->id)
+                ->whereNotNull('s.snoozed_at'),
+            $filters,
+            's.snoozed_at',
+            'users.id',
+        )
+            ->select('users.id', 'users.name', 'users.email', 's.snoozed_at', 's.seen_at')
+            ->orderByDesc('s.snoozed_at')
             ->orderBy('users.id');
     }
 
@@ -245,20 +281,16 @@ class AnnouncementReportService
     }
 
     /** Full results whatever the poll's show_results flags — this is the admin view. */
-    private function pollResults(Announcement $announcement, array $filters): ?array
+    private function pollResults(Announcement $announcement, AnnouncementPoll $poll, array $filters): array
     {
-        $poll = $announcement->poll;
-
-        if ($poll === null) {
-            return null;
-        }
-
         $voters = $this->scoped($poll->votes(), $filters, 'created_at')->distinct()->count('user_id');
         $audience = $this->audience($announcement, $filters)->count();
 
         return [
             'id' => $poll->id,
+            'position' => (int) $poll->position,
             'question' => $poll->question,
+            'required' => (bool) $poll->required,
             'allow_multiple' => $poll->allowsMultiple(),
             'min_choices' => $poll->min_choices,
             'max_choices' => $poll->max_choices,
@@ -283,10 +315,8 @@ class AnnouncementReportService
     }
 
     /** Each vote with who cast it and for what (?option_id= narrows); status not_voted = audience who didn't vote. */
-    private function pollVoters(Announcement $announcement, ?string $status, ?int $optionId, array $filters)
+    private function pollVoters(Announcement $announcement, AnnouncementPoll $poll, ?string $status, ?int $optionId, array $filters)
     {
-        $poll = $announcement->poll;
-
         if ($status === 'not_voted') {
             return $this->audience($announcement, $filters)
                 ->whereNotIn('id', AnnouncementPollVote::query()->where('poll_id', $poll->id)->select('user_id'))
@@ -310,22 +340,19 @@ class AnnouncementReportService
             ->orderBy('v.id');
     }
 
-    /** The question with its counts (admin view), or null without one. */
-    private function questionResults(Announcement $announcement, array $filters): ?array
+    /** The question with its counts (admin view). */
+    private function questionResults(Announcement $announcement, AnnouncementQuestion $question, array $filters): array
     {
-        $question = $announcement->question;
-
-        if ($question === null) {
-            return null;
-        }
-
         $answered = $this->scoped($question->answers(), $filters, 'updated_at')->count();
         $audience = $this->audience($announcement, $filters)->count();
 
         return [
             'id' => $question->id,
+            'position' => (int) $question->position,
             'text' => $question->text,
             'required' => (bool) $question->required,
+            'show_answers' => $question->show_answers,
+            'show_names' => (bool) $question->show_names,
             'audience_count' => $audience,
             'answers_count' => $answered,
             'not_answered_count' => max(0, $audience - $answered),
@@ -334,10 +361,8 @@ class AnnouncementReportService
     }
 
     /** Each answer with who wrote it (newest first); status not_answered = audience who didn't answer. */
-    private function questionAnswers(Announcement $announcement, ?string $status, array $filters)
+    private function questionAnswers(Announcement $announcement, AnnouncementQuestion $question, ?string $status, array $filters)
     {
-        $question = $announcement->question;
-
         if ($status === 'not_answered') {
             return $this->audience($announcement, $filters)
                 ->whereNotIn('id', AnnouncementQuestionAnswer::query()->where('question_id', $question->id)->select('user_id'))

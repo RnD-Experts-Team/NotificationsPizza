@@ -18,6 +18,8 @@ class AnnouncementSetting extends Model
         // met (scroll, video, poll vote, required file downloads); false = "Got it"
         // works at once. A client gate: the backend only stores and returns it.
         'require_reading' => true,
+        // true = the popup offers "Remind me in 1 hour", once per person.
+        'allow_snooze' => true,
     ];
 
     protected $fillable = [
@@ -28,6 +30,7 @@ class AnnouncementSetting extends Model
         'show_likes_count',
         'notify_enabled',
         'require_reading',
+        'allow_snooze',
     ];
 
     protected $casts = [
@@ -37,6 +40,7 @@ class AnnouncementSetting extends Model
         'show_likes_count' => 'boolean',
         'notify_enabled' => 'boolean',
         'require_reading' => 'boolean',
+        'allow_snooze' => 'boolean',
     ];
 
     protected $hidden = ['id', 'announcement_id', 'created_at', 'updated_at'];

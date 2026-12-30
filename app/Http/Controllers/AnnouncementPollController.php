@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\Announcement\VoteAnnouncementPollRequest;
 use App\Models\Announcement;
+use App\Models\AnnouncementPoll;
 use App\Models\User;
 use App\Services\Announcement\AnnouncementPollService;
 use Illuminate\Http\JsonResponse;
@@ -16,23 +17,20 @@ class AnnouncementPollController extends Controller
     ) {
     }
 
-    public function vote(VoteAnnouncementPollRequest $request, Announcement $announcement): JsonResponse
+    public function vote(VoteAnnouncementPollRequest $request, Announcement $announcement, AnnouncementPoll $poll): JsonResponse
     {
         $userId = (int) $request->user()->id;
         abort_unless($announcement->isVisibleTo($userId), 404);
-        $poll = $announcement->poll;
 
         $this->service->vote($poll, $userId, $request->validated()['option_ids']);
 
         return response()->json($this->service->present($poll->fresh(), $userId));
     }
 
-    public function retract(Request $request, Announcement $announcement): JsonResponse
+    public function retract(Request $request, Announcement $announcement, AnnouncementPoll $poll): JsonResponse
     {
         $userId = (int) $request->user()->id;
         abort_unless($announcement->isVisibleTo($userId), 404);
-        $poll = $announcement->poll;
-        abort_unless($poll, 404, 'This announcement has no poll.');
 
         $this->service->retract($poll, $userId);
 
@@ -44,12 +42,10 @@ class AnnouncementPollController extends Controller
      * once this user may see the results at all. ?option_id= narrows it to
      * one answer.
      */
-    public function voters(Request $request, Announcement $announcement): JsonResponse
+    public function voters(Request $request, Announcement $announcement, AnnouncementPoll $poll): JsonResponse
     {
         $userId = (int) $request->user()->id;
         abort_unless($announcement->isVisibleTo($userId), 404);
-        $poll = $announcement->poll;
-        abort_unless($poll, 404, 'This announcement has no poll.');
 
         $hasVoted = $poll->votes()->where('user_id', $userId)->exists();
 

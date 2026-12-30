@@ -11,10 +11,12 @@ class AnnouncementUserState extends Model
         'announcement_id',
         'user_id',
         'seen_at',
+        'snoozed_at',
     ];
 
     protected $casts = [
         'seen_at' => 'datetime',
+        'snoozed_at' => 'datetime',
     ];
 
     public function announcement(): BelongsTo
