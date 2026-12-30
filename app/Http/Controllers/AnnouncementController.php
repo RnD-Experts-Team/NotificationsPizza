@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\Announcement\MarkAnnouncementsSeenRequest;
+use App\Http\Requests\Announcement\SnoozeAnnouncementsRequest;
 use App\Http\Requests\Announcement\StoreAnnouncementRequest;
 use App\Http\Requests\Announcement\UpdateAnnouncementRequest;
 use App\Models\Announcement;
@@ -91,6 +92,36 @@ class AnnouncementController extends Controller
         return response()->json([
             'message' => 'Announcements marked as seen.',
         ]);
+    }
+
+    /**
+     * "Remind me later" on the popup, for one post or all of them: each one
+     * leaves the caller's popup for the snooze time (default 1 hour), then
+     * comes back without the button.
+     *
+     * 200 `{snoozed: [{announcement_id, snoozed_until}], skipped: [{announcement_id, reason}]}`
+     * when at least one was snoozed; 422 (with `skipped`) when none could be;
+     * 404 when a post doesn't exist for the caller.
+     */
+    public function snooze(SnoozeAnnouncementsRequest $request): JsonResponse
+    {
+        $result = $this->service->snoozeMany((int) $request->user()->id, $request->validated('announcement_ids'));
+
+        if ($result['snoozed'] === []) {
+            $message = match ($result['skipped'][0]['reason']) {
+                'snooze_off' => 'This announcement can\'t be snoozed.',
+                'already_snoozed' => 'You already snoozed this announcement once.',
+                default => 'This announcement is already done.',
+            };
+
+            return response()->json([
+                'message' => $message,
+                'errors' => ['announcement_ids' => [$message]],
+                'skipped' => $result['skipped'],
+            ], 422);
+        }
+
+        return response()->json($result);
     }
 
     /**

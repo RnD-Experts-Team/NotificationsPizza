@@ -75,7 +75,7 @@ class AnnouncementReportService
     }
 
     /** The lists one report holds; `voters` and `not_voted` only with a poll, `answers` and `not_answered` only with a question. */
-    public const LISTS = ['viewers', 'unseen', 'likers', 'comments', 'voters', 'not_voted', 'answers', 'not_answered'];
+    public const LISTS = ['viewers', 'unseen', 'snoozed', 'likers', 'comments', 'voters', 'not_voted', 'answers', 'not_answered'];
 
     /**
      * Everything about one announcement, each list on page 1. The next pages
@@ -104,6 +104,7 @@ class AnnouncementReportService
             'summary' => $this->summary($announcement, $filters),
             'viewers' => $page('viewers'),
             'unseen' => $page('unseen'),
+            'snoozed' => $page('snoozed'),
             'likers' => $page('likers'),
             'comments' => ['top_commenters' => $this->topCommenters($announcement, $filters)] + $page('comments'),
             'poll' => $poll,
@@ -125,6 +126,7 @@ class AnnouncementReportService
         return match ($list) {
             'viewers' => $this->viewers($announcement, 'seen', $filters),
             'unseen' => $this->viewers($announcement, 'unseen', $filters),
+            'snoozed' => $this->snoozers($announcement, $filters),
             'likers' => $this->likers($announcement, $filters),
             'comments' => $this->comments($announcement, $filters),
             'voters' => $this->pollVoters($announcement, null, $optionId, $filters),
@@ -165,6 +167,7 @@ class AnnouncementReportService
             'audience_count' => $audience,
             'views_count' => $views,
             'view_rate' => $audience > 0 ? round($views / $audience * 100, 1) : 0.0,
+            'snoozed_count' => $this->scoped($announcement->userStates()->whereNotNull('snoozed_at'), $filters, 'snoozed_at')->count(),
             'likes_count' => $this->scoped($announcement->likes(), $filters, 'created_at')->count(),
             'comments_count' => $comments()->count(),
             'commenters_count' => $comments()->distinct()->count('user_id'),
@@ -203,6 +206,23 @@ class AnnouncementReportService
         )
             ->select('users.id', 'users.name', 'users.email', 's.seen_at')
             ->orderByDesc('s.seen_at')
+            ->orderBy('users.id');
+    }
+
+    /** Who pressed "Remind me later" and when (newest first), and when they saw it after (null = not yet). */
+    private function snoozers(Announcement $announcement, array $filters)
+    {
+        return $this->scoped(
+            User::query()
+                ->join('announcement_user_states as s', 's.user_id', '=', 'users.id')
+                ->where('s.announcement_id', $announcement->id)
+                ->whereNotNull('s.snoozed_at'),
+            $filters,
+            's.snoozed_at',
+            'users.id',
+        )
+            ->select('users.id', 'users.name', 'users.email', 's.snoozed_at', 's.seen_at')
+            ->orderByDesc('s.snoozed_at')
             ->orderBy('users.id');
     }
 

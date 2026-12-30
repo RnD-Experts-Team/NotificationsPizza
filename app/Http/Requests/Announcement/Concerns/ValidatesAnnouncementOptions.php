@@ -21,6 +21,7 @@ trait ValidatesAnnouncementOptions
             'settings.show_likes_count' => ['sometimes', 'boolean'],
             'settings.notify_enabled' => ['sometimes', 'boolean'],
             'settings.require_reading' => ['sometimes', 'boolean'],
+            'settings.allow_snooze' => ['sometimes', 'boolean'],
         ];
     }
 

@@ -18,6 +18,7 @@ class AnnouncementReportController extends Controller
     private const CSV_COLUMNS = [
         'viewers' => ['id' => 'id', 'name' => 'name', 'email' => 'email', 'seen_at' => 'seen_at'],
         'unseen' => ['id' => 'id', 'name' => 'name', 'email' => 'email'],
+        'snoozed' => ['id' => 'id', 'name' => 'name', 'email' => 'email', 'snoozed_at' => 'snoozed_at', 'seen_at' => 'seen_at'],
         'likers' => ['id' => 'id', 'name' => 'name', 'email' => 'email', 'liked_at' => 'liked_at'],
         'comments' => [
             'id' => 'id',
