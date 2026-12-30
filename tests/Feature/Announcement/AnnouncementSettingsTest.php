@@ -40,6 +40,7 @@ class AnnouncementSettingsTest extends TestCase
                 'show_likes_count' => true,
                 'notify_enabled' => true,
                 'require_reading' => true,
+                'allow_snooze' => true,
             ]);
 
         $this->assertSame(1, AnnouncementSetting::count());

@@ -788,20 +788,95 @@ class AnnouncementService
     public function getUnseenForUser(int $userId): Collection
     {
         return $this->liveForUserQuery($userId)
-            // Not seen yet, or seen but its required question not answered yet.
-            ->where(function ($q) use ($userId) {
-                $q->whereDoesntHave('userStates', function ($s) use ($userId) {
-                    $s->where('user_id', $userId)
-                        ->whereNotNull('seen_at');
-                })->orWhereHas('question', function ($question) use ($userId) {
-                    $question->where('required', true)
-                        ->whereDoesntHave('answers', fn ($a) => $a->where('user_id', $userId));
-                });
-            })
+            ->where(fn ($q) => $this->inPopup($q, $userId))
+            // Snoozed: out of the popup until the snooze ends.
+            ->whereDoesntHave('userStates', fn ($s) => $s->where('user_id', $userId)
+                ->where('snoozed_at', '>', now()->subMinutes(self::snoozeMinutes())))
             ->orderByDesc('is_pinned')
             ->orderBy('created_at', 'asc')
             ->get()
             ->each(fn (Announcement $announcement) => $this->decorateForUser($announcement, $userId));
+    }
+
+    /** Would be in this user's popup (snooze aside): not seen yet, or seen but its required question not answered yet. */
+    private function inPopup($query, int $userId)
+    {
+        return $query->whereDoesntHave('userStates', function ($s) use ($userId) {
+            $s->where('user_id', $userId)
+                ->whereNotNull('seen_at');
+        })->orWhereHas('question', function ($question) use ($userId) {
+            $question->where('required', true)
+                ->whereDoesntHave('answers', fn ($a) => $a->where('user_id', $userId));
+        });
+    }
+
+    public static function snoozeMinutes(): int
+    {
+        return max(1, (int) config('services.announcements.snooze_minutes', 60));
+    }
+
+    /**
+     * "Remind me later" for one post or many (the whole popup): each leaves this
+     * user's popup for the snooze time, then comes back without the button.
+     * Once per person and post. A post that can't be snoozed is skipped with
+     * its reason, so "snooze all" snoozes what it can:
+     *  - snooze_off: the post doesn't allow it (settings.allow_snooze);
+     *  - already_snoozed: they snoozed it once already;
+     *  - not_in_popup: it isn't live, or it's done (seen, required question answered),
+     *    or it isn't in their feed (an author who left themselves out).
+     * 404 when a post doesn't exist for them at all.
+     *
+     * @return array{snoozed: list<array{announcement_id: int, snoozed_until: string}>, skipped: list<array{announcement_id: int, reason: string}>}
+     */
+    public function snoozeMany(int $userId, array $announcementIds): array
+    {
+        $ids = array_values(array_unique(array_map('intval', $announcementIds)));
+
+        abort_unless(Announcement::query()->openableBy($userId)->whereIn('id', $ids)->count() === count($ids), 404);
+
+        return DB::transaction(function () use ($userId, $ids) {
+            $posts = Announcement::query()->with('settings')->whereIn('id', $ids)->get()->keyBy('id');
+            $states = AnnouncementUserState::query()
+                ->where('user_id', $userId)
+                ->whereIn('announcement_id', $ids)
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('announcement_id');
+            // In their popup right now (snooze aside): live, in their feed, not done.
+            $inPopup = Announcement::query()->whereIn('id', $ids)
+                ->live()
+                ->visibleTo($userId)
+                ->where(fn ($q) => $this->inPopup($q, $userId))
+                ->pluck('id')
+                ->flip();
+
+            $until = now()->addMinutes(self::snoozeMinutes());
+            $result = ['snoozed' => [], 'skipped' => []];
+
+            foreach ($ids as $id) {
+                $state = $states->get($id);
+                $reason = match (true) {
+                    !$posts[$id]->setting('allow_snooze') => 'snooze_off',
+                    $state?->snoozed_at !== null => 'already_snoozed',
+                    !$inPopup->has($id) => 'not_in_popup',
+                    default => null,
+                };
+
+                if ($reason !== null) {
+                    $result['skipped'][] = ['announcement_id' => $id, 'reason' => $reason];
+
+                    continue;
+                }
+
+                $state ??= new AnnouncementUserState(['announcement_id' => $id, 'user_id' => $userId]);
+                $state->snoozed_at = now();
+                $state->save();
+
+                $result['snoozed'][] = ['announcement_id' => $id, 'snoozed_until' => $until->toJSON()];
+            }
+
+            return $result;
+        });
     }
 
     public function markSeen(int $userId, int $announcementId): void
@@ -839,10 +914,8 @@ class AnnouncementService
     {
         return Announcement::query()
             ->with([
-                'userStates' => function ($q) use ($userId) {
-                    $q->where('user_id', $userId)
-                        ->whereNotNull('seen_at');
-                }
+                // This user's row (seen, snoozed), if any.
+                'userStates' => fn ($q) => $q->where('user_id', $userId),
             ])
             ->withCount('likes')
             ->with(['likes' => function ($q) use ($userId) {
@@ -857,7 +930,11 @@ class AnnouncementService
 
     private function decorateForUser(Announcement $announcement, int $userId): void
     {
-        $announcement->setAttribute('seen', $announcement->userStates->isNotEmpty());
+        $state = $announcement->userStates->first();
+        $announcement->setAttribute('seen', $state?->seen_at !== null);
+        // "Remind me later" is offered once per person, when the post allows it.
+        $announcement->setAttribute('can_snooze', (bool) $announcement->setting('allow_snooze') && $state?->snoozed_at === null);
+        $announcement->setAttribute('snoozed_until', $state?->snoozed_at?->copy()->addMinutes(self::snoozeMinutes()));
         $announcement->setAttribute('liked_by_me', $announcement->likes->isNotEmpty());
         $announcement->makeHidden(['userStates', 'likes']);
 
